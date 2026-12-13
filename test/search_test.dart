@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -6,8 +9,21 @@ import 'package:vertical_browser/search.dart';
 import 'package:vertical_browser/widgets/search_button.dart';
 
 void main() {
-  setUp(() {
+  late Directory tempDir;
+
+  setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    // The JSONL history file lives in a temp dir in tests, so no
+    // path_provider platform channel is involved.
+    tempDir = await Directory.systemTemp.createTemp('vb_search_');
+    SearchHistory.testDirectory = tempDir;
+  });
+
+  tearDown(() async {
+    SearchHistory.testDirectory = null;
+    if (await tempDir.exists()) {
+      await tempDir.delete(recursive: true);
+    }
   });
 
   group('buildGoogleSearchUrl', () {
@@ -46,33 +62,62 @@ void main() {
     });
   });
 
-  group('SearchHistory', () {
-    test('record puts the query first, dedupes, and persists mode',
+  group('SearchHistory (JSONL)', () {
+    test('record appends one JSON line per search; load is newest-first, deduped, per project',
         () async {
-      final prefs = await SharedPreferences.getInstance();
-      await SearchHistory.recordTo(prefs, 'Zen Browser', SearchMode.web);
-      await SearchHistory.recordTo(prefs, 'Flutter', SearchMode.aiMode);
-      await SearchHistory.recordTo(prefs, 'Zen Browser', SearchMode.web);
+      await SearchHistory.record('Zen Browser', SearchMode.web,
+          projectId: 'browser');
+      await SearchHistory.record('Flutter', SearchMode.aiMode,
+          projectId: 'browser');
+      await SearchHistory.record('Zen Browser', SearchMode.web,
+          projectId: 'browser');
+      await SearchHistory.record('仕事の検索', SearchMode.web,
+          projectId: 'work');
 
-      expect(SearchHistory.loadFrom(prefs), ['Zen Browser', 'Flutter']);
-      expect(SearchHistory.loadModeFrom(prefs), SearchMode.web);
+      expect(await SearchHistory.load(projectId: 'browser'),
+          ['Zen Browser', 'Flutter']);
+      expect(await SearchHistory.load(projectId: 'work'), ['仕事の検索']);
+      expect(await SearchHistory.loadMode(), SearchMode.web);
+
+      // The file is plain text: one JSON object per line.
+      final file = File('${tempDir.path}/${SearchHistory.fileName}');
+      final lines = await file.readAsLines();
+      expect(lines.length, 4);
+      final first = jsonDecode(lines.first) as Map<String, dynamic>;
+      expect(first['query'], 'Zen Browser');
+      expect(first['project'], 'browser');
+      expect(first['mode'], 'web');
+      expect(first['ts'], isNotNull);
     });
 
     test('history is capped at 20 entries', () async {
-      final prefs = await SharedPreferences.getInstance();
       for (var i = 0; i < 25; i++) {
-        await SearchHistory.recordTo(prefs, 'q$i', SearchMode.web);
+        await SearchHistory.record('q$i', SearchMode.web,
+            projectId: 'browser');
       }
-      final loaded = SearchHistory.loadFrom(prefs);
+      final loaded = await SearchHistory.load(projectId: 'browser');
       expect(loaded.length, SearchHistory.maxEntries);
       expect(loaded.first, 'q24');
       expect(loaded.last, 'q5');
     });
 
     test('empty queries are not recorded', () async {
-      final prefs = await SharedPreferences.getInstance();
-      await SearchHistory.recordTo(prefs, '   ', SearchMode.web);
-      expect(SearchHistory.loadFrom(prefs), isEmpty);
+      await SearchHistory.record('   ', SearchMode.web,
+          projectId: 'browser');
+      expect(await SearchHistory.load(projectId: 'browser'), isEmpty);
+    });
+
+    test('clear deletes the history file', () async {
+      await SearchHistory.record('Zen Browser', SearchMode.web,
+          projectId: 'browser');
+      expect(await SearchHistory.load(projectId: 'browser'),
+          ['Zen Browser']);
+      await SearchHistory.clear();
+      expect(await SearchHistory.load(projectId: 'browser'), isEmpty);
+      expect(
+          await File('${tempDir.path}/${SearchHistory.fileName}')
+              .exists(),
+          isFalse);
     });
   });
 

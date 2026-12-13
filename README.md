@@ -41,9 +41,9 @@ Application ID: `dev.moriya.verticalbrowser` (new ID).
   current tab. The sheet slides in from the left on an iOS-style
   spring (fast start, smooth settle) and focuses the field at once so
   the keyboard is already up. Mode switch: Google検索, or AI Mode
-  (`google.com/search?q=...&udm=50`). Search history is kept in
-  SharedPreferences (`vb_search_history`, max 20) and logged as
-  `VB_SEARCH` lines for `adb logcat`. Note: Yosuke's message wrote
+  (`google.com/search?q=...&udm=50`). Search history is append-only
+  JSONL (`search_history.jsonl`, one object per line, per Project)
+  and logged as `VB_SEARCH` lines for `adb logcat`. Note: Yosuke's message wrote
   "utm=50", but AI Mode is `udm=50` (`utm_*` is marketing tracking);
   `udm` is undocumented, so re-check it against a live result page
   if AI Mode ever stops opening.

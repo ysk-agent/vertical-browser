@@ -191,7 +191,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
   }
 
   Future<void> _loadSearchHistory() async {
-    final history = await SearchHistory.load();
+    final history =
+        await SearchHistory.load(projectId: _activeProjectId);
     final mode = await SearchHistory.loadMode();
     if (!mounted) return;
     setState(() {
@@ -353,6 +354,12 @@ class _BrowserScreenState extends State<BrowserScreen> {
     });
   }
 
+  void _selectProject(String id) {
+    setState(() => _activeProjectId = id);
+    // Search history is per Project: reload it for the new project.
+    _loadSearchHistory();
+  }
+
   /// Runs a smart search: the Google search URL — or AI Mode with
   /// udm=50 — opens as a new subpage of the current tab. That follows
   /// the tab = main + subpages structure: a search stacks inside the
@@ -366,7 +373,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
   void _doSmartSearch(String query, SearchMode mode) {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return;
-    unawaited(SearchHistory.record(trimmed, mode));
+    unawaited(SearchHistory.record(trimmed, mode,
+        projectId: _activeProjectId));
     final url = buildGoogleSearchUrl(trimmed, mode: mode);
     final tab = _activeTab;
     tab.subpages.add(SubPage(
@@ -523,8 +531,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
               onClose: () => setState(() => _sidebarOpen = false),
               projects: _projects,
               activeProjectId: _activeProjectId,
-              onSelectProject: (id) =>
-                  setState(() => _activeProjectId = id),
+              onSelectProject: _selectProject,
               onOpenProjectSheet: () => showProjectSheet(
                 context,
                 project: _activeProject,

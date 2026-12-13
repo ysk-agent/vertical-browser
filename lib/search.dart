@@ -16,19 +16,31 @@
 // these values, so if AI Mode ever stops opening, `udm` is the first
 // thing to re-check against a live result page.
 //
-// Search history is kept in SharedPreferences under plain, readable
-// keys, so it can be read back later with adb (same pattern as
-// settings.dart):
+// Search history is JSONL, per the data policy in AGENT.md: history
+// is append-only plain text, one JSON object per line, kept per
+// Project. The file lives in the app's documents directory:
+//
+//   <documents>/search_history.jsonl
+//   {"ts":"...","project":"browser","query":"Zen Browser","mode":"ai"}
+//
+// It can be read back later with adb:
 //
 //   adb logcat -s flutter | grep VB_SEARCH
 //     — every search prints one line, e.g.
 //       VB_SEARCH mode=ai query=Zen Browser
 //
 //   adb shell run-as dev.moriya.verticalbrowser cat \
-//     shared_prefs/dev.moriya.verticalbrowser.xml
-//     — dumps the whole preference file (works on debuggable builds;
+//     files/search_history.jsonl
+//     — dumps the whole history file (works on debuggable builds;
 //       on a release build use the logcat lines above).
+//
+// The last-used mode is a setting, not a log, so it stays in
+// SharedPreferences (`vb_search_mode`).
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Which Google surface a smart search opens.
@@ -47,7 +59,7 @@ extension SearchModeLabel on SearchMode {
         SearchMode.aiMode => 'AI Mode',
       };
 
-  /// Short tag used in the `VB_SEARCH` log line.
+  /// Short tag used in the `VB_SEARCH` log line and in JSONL.
   String get logTag => switch (this) {
         SearchMode.web => 'web',
         SearchMode.aiMode => 'ai',
@@ -67,31 +79,58 @@ Uri buildGoogleSearchUrl(String query, {SearchMode mode = SearchMode.web}) {
   return Uri.https('www.google.com', '/search', params);
 }
 
-/// Past smart-search queries, most recent first.
+/// Past smart-search queries, stored as append-only JSONL
+/// (`search_history.jsonl` in the app documents directory).
+///
+/// One JSON object per line, appended, never rewritten in place:
+/// `{"ts": ..., "project": ..., "query": ..., "mode": "web"|"ai"}`.
+/// Reading dedupes (keeping the most recent) and returns the newest
+/// [maxEntries] for one Project. Clearing deletes the file — a reset,
+/// not a rewrite.
 class SearchHistory {
-  static const historyKey = 'vb_search_history';
+  static const fileName = 'search_history.jsonl';
   static const modeKey = 'vb_search_mode';
   static const maxEntries = 20;
 
-  /// Loads the stored history (most recent first, at most
-  /// [maxEntries]). Empty when nothing was ever searched.
-  static Future<List<String>> load() async {
-    final prefs = await SharedPreferences.getInstance();
-    return loadFrom(prefs);
+  /// Test-only override for the documents directory. Set in tests to
+  /// a temp dir so no platform channel is involved.
+  @visibleForTesting
+  static Directory? testDirectory;
+
+  static Future<File> _file() async {
+    final dir =
+        testDirectory ?? await getApplicationDocumentsDirectory();
+    return File('${dir.path}/$fileName');
   }
 
-  /// Same as [load] but against an already-obtained instance.
-  static List<String> loadFrom(SharedPreferences prefs) =>
-      List<String>.from(prefs.getStringList(historyKey) ?? const []);
+  /// Loads the stored history for [projectId] (most recent first,
+  /// at most [maxEntries]). Empty when nothing was ever searched.
+  static Future<List<String>> load({required String projectId}) async {
+    final file = await _file();
+    if (!await file.exists()) return [];
+    final lines = await file.readAsLines();
+    final entries = <String>[];
+    // Lines are appended oldest-first; walk backwards for newest.
+    for (final line in lines.reversed) {
+      if (line.trim().isEmpty) continue;
+      try {
+        final record = jsonDecode(line) as Map<String, dynamic>;
+        if (record['project'] != projectId) continue;
+        final query = record['query'];
+        if (query is! String || query.isEmpty) continue;
+        if (!entries.contains(query)) entries.add(query);
+        if (entries.length >= maxEntries) break;
+      } catch (_) {
+        // A torn or hand-edited line is skipped, never fatal.
+        continue;
+      }
+    }
+    return entries;
+  }
 
   /// Loads the last-used search mode. Defaults to [SearchMode.web].
   static Future<SearchMode> loadMode() async {
     final prefs = await SharedPreferences.getInstance();
-    return loadModeFrom(prefs);
-  }
-
-  /// Same as [loadMode] but against an already-obtained instance.
-  static SearchMode loadModeFrom(SharedPreferences prefs) {
     switch (prefs.getString(modeKey)) {
       case 'ai':
         return SearchMode.aiMode;
@@ -100,34 +139,36 @@ class SearchHistory {
     }
   }
 
-  /// Records a search: the query goes to the front of the history
-  /// (deduped, capped at [maxEntries]) and the mode becomes the
-  /// last-used mode. Prints one `VB_SEARCH` line per search, so the
-  /// search is visible in `adb logcat` without a screenshot:
+  /// Records a search: one JSON line appended to the history file,
+  /// and the mode saved as the last-used mode. Prints one
+  /// `VB_SEARCH` line per search, so the search is visible in
+  /// `adb logcat` without a screenshot:
   ///   VB_SEARCH mode=ai query=Zen Browser
-  static Future<void> record(String query, SearchMode mode) async {
-    final prefs = await SharedPreferences.getInstance();
-    await recordTo(prefs, query, mode);
-  }
-
-  /// Same as [record] but against an already-obtained instance.
-  static Future<void> recordTo(
-      SharedPreferences prefs, String query, SearchMode mode) async {
+  static Future<void> record(
+    String query,
+    SearchMode mode, {
+    required String projectId,
+  }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return;
-    final entries = loadFrom(prefs)
-      ..remove(trimmed)
-      ..insert(0, trimmed);
-    await prefs.setStringList(
-        historyKey, entries.take(maxEntries).toList());
+    final file = await _file();
+    final record = jsonEncode({
+      'ts': DateTime.now().toUtc().toIso8601String(),
+      'project': projectId,
+      'query': trimmed,
+      'mode': mode.logTag,
+    });
+    await file.writeAsString('$record\n', mode: FileMode.append);
+    final prefs = await SharedPreferences.getInstance();
     await prefs.setString(modeKey, mode.logTag);
     debugPrint('VB_SEARCH mode=${mode.logTag} query=$trimmed');
   }
 
-  /// Clears the stored history. Prints one `VB_SEARCH` line.
+  /// Clears the stored history by deleting the file. Prints one
+  /// `VB_SEARCH` line.
   static Future<void> clear() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(historyKey);
+    final file = await _file();
+    if (await file.exists()) await file.delete();
     debugPrint('VB_SEARCH history cleared');
   }
 }
