@@ -24,6 +24,15 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // Release lint (`lintVitalAnalyzeRelease`) crashes inside AGP lint
+    // itself while analysing webview_flutter_android
+    // (NoSuchMethodError in JavaDocParser: List.removeLast on JDK 17),
+    // i.e. in plugin code, not in ours. Dart `flutter analyze` and
+    // `flutter test` still run in CI; skip the Android release lint.
+    lint {
+        checkReleaseBuilds = false
+    }
+
     defaultConfig {
         applicationId = "dev.moriya.verticalbrowser"
         minSdk = flutter.minSdkVersion
