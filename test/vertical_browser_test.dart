@@ -2,7 +2,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vertical_browser/main.dart';
+import 'package:vertical_browser/models.dart';
 import 'package:vertical_browser/settings.dart';
+import 'package:vertical_browser/widgets/pills.dart';
+import 'package:vertical_browser/widgets/search_button.dart';
 import 'package:vertical_browser/widgets/settings_screen.dart';
 import 'package:vertical_browser/widgets/sidebar.dart';
 
@@ -603,5 +606,92 @@ void main() {
 
     // No crash on an empty list: a blank tab takes over.
     expect(find.text('新しいタブ'), findsWidgets);
+  });
+
+  group('scroll smoothness: overlay raster cost', () {
+    // A blurred BoxShadow forces the raster thread to do offscreen
+    // blur rendering every frame while the WebView scrolls, and on
+    // the moto g05's Mali-G52 that cost is paid out of the WebView
+    // renderer's frame budget. The overlay widgets must not carry
+    // one; the border alone marks them.
+    void expectNoBoxShadow(WidgetTester tester) {
+      for (final element in find.byType(Container).evaluate()) {
+        final widget = element.widget as Container;
+        final decoration = widget.decoration;
+        if (decoration is BoxDecoration) {
+          expect(decoration.boxShadow, isNull,
+              reason: 'Container in ${element.widget.runtimeType} '
+                  'carries a BoxShadow');
+        }
+      }
+    }
+
+    testWidgets('bottom pill has no blurred shadow',
+        (WidgetTester tester) async {
+      final tab = BrowserTab(
+        id: 't1',
+        title: 'Zen Browser',
+        url: 'https://zen-browser.app',
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: BottomPill(tab: tab, onSelectSubpage: (_) {}),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expectNoBoxShadow(tester);
+    });
+
+    testWidgets('search button has no blurred shadow',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SearchButton(
+              onTap: () {},
+              onVoiceStart: () {},
+              onVoiceMove: (_) {},
+              onVoiceEnd: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expectNoBoxShadow(tester);
+    });
+
+    testWidgets('overlay widgets are wrapped in a RepaintBoundary',
+        (WidgetTester tester) async {
+      await pumpBrowser(tester);
+      // Left pill, bottom pill and search button are each cached in
+      // their own layer, so the raster thread reuses them instead of
+      // re-rasterizing them every frame while the WebView scrolls.
+      // (The WebView's own RepaintBoundary is absent here because
+      // the test pumps with enableWebView: false.)
+      expect(find.byType(RepaintBoundary), findsWidgets);
+      expect(
+        find.descendant(
+          of: find.byType(LeftPill),
+          matching: find.byType(RepaintBoundary),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(RepaintBoundary),
+          matching: find.byType(BottomPill),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(RepaintBoundary),
+          matching: find.byType(SearchButton),
+        ),
+        findsOneWidget,
+      );
+    });
   });
 }

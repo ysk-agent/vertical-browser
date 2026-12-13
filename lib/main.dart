@@ -473,9 +473,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
     return Scaffold(
       body: Stack(
         children: [
-          // Browser content.
+          // Browser content. The RepaintBoundary isolates the
+          // platform view's layer so a Flutter repaint does not
+          // force the WebView to re-render, and vice versa: while
+          // the WebView scrolls, the engine only re-composites
+          // this cached layer instead of re-rasterizing the tree.
           if (controller != null)
-            WebViewWidget(controller: controller)
+            RepaintBoundary(child: WebViewWidget(controller: controller))
           else
             Container(
               color: VbColors.background,
@@ -487,7 +491,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
               ),
             ),
           // Left-edge pill: tap opens the sidebar, long-press opens
-          // the extension drawer.
+          // the extension drawer. (No RepaintBoundary here: LeftPill
+          // itself returns a Positioned, which must stay a direct
+          // child of this Stack; its inner content is cached inside
+          // LeftPill instead.)
           LeftPill(
             top: pillTop,
             onOpenSidebar: () => setState(() => _sidebarOpen = true),
@@ -502,9 +509,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
             right: 0,
             bottom: 16,
             child: Center(
-              child: BottomPill(
-                tab: _activeTab,
-                onSelectSubpage: _selectSubpage,
+              child: RepaintBoundary(
+                child: BottomPill(
+                  tab: _activeTab,
+                  onSelectSubpage: _selectSubpage,
+                ),
               ),
             ),
           ),
@@ -512,19 +521,21 @@ class _BrowserScreenState extends State<BrowserScreen> {
           Positioned(
             left: 16,
             bottom: 16,
-            child: SearchButton(
-              onTap: () => _openSearchSheet(''),
-              onVoiceStart: _onVoiceStart,
-              // Only rebuild when the cancel state actually flips:
-              // the long-press move callback fires on every pointer
-              // move, and each setState rebuilds the whole screen
-              // including the WebViewWidget.
-              onVoiceMove: (cancelled) {
-                if (cancelled != _voiceCancelled) {
-                  setState(() => _voiceCancelled = cancelled);
-                }
-              },
-              onVoiceEnd: _onVoiceEnd,
+            child: RepaintBoundary(
+              child: SearchButton(
+                onTap: () => _openSearchSheet(''),
+                onVoiceStart: _onVoiceStart,
+                // Only rebuild when the cancel state actually flips:
+                // the long-press move callback fires on every pointer
+                // move, and each setState rebuilds the whole screen
+                // including the WebViewWidget.
+                onVoiceMove: (cancelled) {
+                  if (cancelled != _voiceCancelled) {
+                    setState(() => _voiceCancelled = cancelled);
+                  }
+                },
+                onVoiceEnd: _onVoiceEnd,
+              ),
             ),
           ),
           // Voice modal, only while the search button is held.

@@ -46,13 +46,12 @@ class SearchButton extends StatelessWidget {
               color: VbColors.surface,
               shape: BoxShape.circle,
               border: Border.all(color: VbColors.border),
-              boxShadow: const [
-                BoxShadow(
-                  color: Colors.black12,
-                  blurRadius: 8,
-                  offset: Offset(0, 2),
-                ),
-              ],
+              // No BoxShadow: a blurred shadow forces the raster
+              // thread to do offscreen blur rendering every frame
+              // while the WebView scrolls, and on the moto g05's
+              // Mali-G52 that cost is paid out of the WebView
+              // renderer's frame budget. The border alone marks
+              // the button.
             ),
             child: const Icon(Icons.search, color: VbColors.text),
           ),

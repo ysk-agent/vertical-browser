@@ -81,13 +81,12 @@ class _BottomPillState extends State<BottomPill> {
               color: VbColors.surface,
               borderRadius: BorderRadius.circular(24),
               border: Border.all(color: VbColors.border),
-              boxShadow: const [
-                BoxShadow(
-                  color: Colors.black12,
-                  blurRadius: 8,
-                  offset: Offset(0, 2),
-                ),
-              ],
+              // No BoxShadow: a blurred shadow forces the raster
+              // thread to do offscreen blur rendering every frame
+              // while the WebView scrolls, and on the moto g05's
+              // Mali-G52 that cost is paid out of the WebView
+              // renderer's frame budget. The border alone marks
+              // the pill.
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -322,7 +321,13 @@ class _LeftPillState extends State<LeftPill> {
     return Positioned(
       left: 0,
       top: top,
-      child: Stack(
+      // RepaintBoundary caches the pill's rasterization: it is
+      // static while the WebView scrolls, so the raster thread
+      // reuses the layer instead of re-rasterizing it every frame.
+      // The boundary sits inside the Positioned (not around it),
+      // because a Positioned must stay a direct child of the Stack.
+      child: RepaintBoundary(
+        child: Stack(
         clipBehavior: Clip.none,
         children: [
           if (_drawerOpen)
@@ -342,13 +347,9 @@ class _LeftPillState extends State<LeftPill> {
                           hovered ? VbColors.text : VbColors.surface,
                       borderRadius: BorderRadius.circular(20),
                       border: Border.all(color: VbColors.border),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Colors.black12,
-                          blurRadius: 6,
-                          offset: Offset(0, 2),
-                        ),
-                      ],
+                      // No BoxShadow: same raster-cost reason as the
+                      // bottom pill (see above) — the border alone
+                      // marks the item.
                     ),
                     child: Text(
                       '${cmd.label} ・ ${cmd.shortcut}',
@@ -394,6 +395,7 @@ class _LeftPillState extends State<LeftPill> {
             ),
           ),
         ],
+        ),
       ),
     );
   }
