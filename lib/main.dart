@@ -115,6 +115,12 @@ class _BrowserScreenState extends State<BrowserScreen> {
   late String _activeTabId;
   final List<String> _history = seedHistory();
 
+  /// Tabs closed by a right swipe, keyed by their history display
+  /// string, so tapping the history row can restore the whole tab
+  /// (title + URL + subpages). Seed history entries have no stored
+  /// tab and do nothing when tapped.
+  final Map<String, BrowserTab> _closedTabs = {};
+
   bool _sidebarOpen = false;
   AgentJob? _agentJob;
 
@@ -273,6 +279,63 @@ class _BrowserScreenState extends State<BrowserScreen> {
     });
   }
 
+  /// Deletes a tab (right swipe on its row). The tab lands in the
+  /// history (closed tabs) slot and can be restored by tapping its
+  /// row there — that is the undo, so there is no SnackBar here.
+  /// Deleting the active tab activates a neighbour; deleting the
+  /// last tab opens a fresh blank tab instead of an empty list.
+  void _deleteTab(String id) {
+    final index = _tabs.indexWhere((t) => t.id == id);
+    if (index < 0) return;
+    final tab = _tabs[index];
+    final wasActive = tab.id == _activeTabId;
+    final displayTitle = '${tab.title} — 閉じたタブ';
+    setState(() {
+      _tabs.removeAt(index);
+      // Keep history entries unique: the seed history already
+      // contains 'Flutter documentation — 閉じたタブ' style entries,
+      // so drop any older entry with the same text first. The new
+      // entry is the restorable one (it has a stored tab).
+      _history.remove(displayTitle);
+      _history.insert(0, displayTitle);
+      _closedTabs[displayTitle] = tab;
+      if (wasActive) {
+        if (_tabs.isEmpty) {
+          final fresh = BrowserTab(
+            id: 'new-${DateTime.now().millisecondsSinceEpoch}',
+            title: '新しいタブ',
+            url: 'about:blank',
+          );
+          _tabs.add(fresh);
+          _activeTabId = fresh.id;
+        } else {
+          _activeTabId =
+              _tabs[index < _tabs.length ? index : _tabs.length - 1].id;
+        }
+        _ensureController();
+      }
+    });
+    // The first delete teaches the gesture; the hint never shows
+    // again after that.
+    if (!_settings.deleteHintShown) {
+      _applySettings(_settings.copyWith(deleteHintShown: true));
+    }
+  }
+
+  /// Restores a tab closed by a right swipe, from its history row.
+  /// Seed history entries have no stored tab and do nothing.
+  void _restoreHistory(String displayTitle) {
+    final tab = _closedTabs.remove(displayTitle);
+    if (tab == null) return;
+    setState(() {
+      _history.remove(displayTitle);
+      _tabs.add(tab);
+      _activeTabId = tab.id;
+      _sidebarOpen = false;
+      _ensureController();
+    });
+  }
+
   void _showSnack(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
@@ -423,6 +486,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
               },
               settings: _settings,
               onSettingsChanged: _applySettings,
+              onDeleteTab: _deleteTab,
+              onRestoreHistory: _restoreHistory,
+              restorableHistory: _closedTabs.keys.toSet(),
               onOpenSettings: () {
                 setState(() => _sidebarOpen = false);
                 Navigator.push(

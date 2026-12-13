@@ -77,6 +77,11 @@ class TabRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final letter = domain.isEmpty ? '?' : domain[0].toUpperCase();
+    // History rows carry no domain, so a state label alone must not
+    // render as a dangling " ・ 復元" — show the label on its own.
+    final meta = stateLabel.isEmpty
+        ? domain
+        : (domain.isEmpty ? stateLabel : '$domain ・ $stateLabel');
     return InkWell(
       onTap: onTap,
       child: Container(
@@ -118,7 +123,7 @@ class TabRow extends StatelessWidget {
                     ),
                   ),
                   Text(
-                    stateLabel.isEmpty ? domain : '$domain ・ $stateLabel',
+                    meta,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -153,12 +158,218 @@ class TabRow extends StatelessWidget {
   }
 }
 
+/// A tab row that can be swiped right to delete it.
+///
+/// Right swipe is not the usual convention — the usual right swipe
+/// elsewhere goes back or opens something — but on a phone it is the
+/// one-handed way to reach a delete, and Yosuke accepted that
+/// trade-off. The gesture is discoverable: a one-time hint is shown
+/// above the list until the first delete, and the settings screen
+/// explains it.
+///
+/// Drag handling uses raw [Listener] pointer events (like the left
+/// pill's state machine in v0.1.2), not a gesture recognizer, so it
+/// never competes with the sidebar panel's own left-swipe-to-close
+/// recognizer: the panel ignores rightward movement, and the row
+/// ignores leftward movement. A drag only becomes a delete swipe
+/// once it is clearly horizontal (dx > 10 and dx > 1.5x |dy|); a
+/// clearly vertical drag is a list scroll and is ignored.
+///
+/// While dragging, the row follows the finger and reveals a red
+/// delete background (trash icon + 削除). Releasing past 80px — or
+/// past 40px with a rightward fling faster than 500px/s — slides the
+/// row out and deletes the tab; releasing short of that slides the
+/// row back. There is no undo SnackBar: a deleted tab always lands
+/// in the history (closed tabs) slot, and tapping its row there
+/// restores it.
+class SwipeToDeleteTabRow extends StatefulWidget {
+  const SwipeToDeleteTabRow({
+    super.key,
+    required this.child,
+    required this.onDelete,
+  });
+
+  final Widget child;
+  final VoidCallback onDelete;
+
+  @override
+  State<SwipeToDeleteTabRow> createState() => _SwipeToDeleteTabRowState();
+}
+
+class _SwipeToDeleteTabRowState extends State<SwipeToDeleteTabRow>
+    with SingleTickerProviderStateMixin {
+  /// Release past this offset deletes, whatever the speed.
+  static const double _confirmDx = 80;
+
+  /// With a fast rightward fling this smaller offset is enough.
+  static const double _flingDx = 40;
+
+  /// Fling speed (logical pixels per second) for the short confirm.
+  static const double _flingVelocity = 500;
+
+  late final AnimationController _anim;
+  double _animFrom = 0;
+  double _animTo = 0;
+  VoidCallback? _animDone;
+
+  double _dragDx = 0;
+  bool _tracking = false;
+  bool _dragging = false;
+  bool _dismissing = false;
+  double _startX = 0;
+  double _startY = 0;
+  double _lastX = 0;
+  Duration _lastTime = Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 180),
+    )
+      ..addListener(() {
+        if (!mounted) return;
+        final t = Curves.easeOut.transform(_anim.value);
+        setState(() => _dragDx = _animFrom + (_animTo - _animFrom) * t);
+      })
+      ..addStatusListener((status) {
+        if (status == AnimationStatus.completed) {
+          final done = _animDone;
+          _animDone = null;
+          done?.call();
+        }
+      });
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
+
+  /// Slides the row to [target], calling [onDone] when it arrives.
+  /// One listener pair, created once in initState, drives every
+  /// slide, so a new slide mid-flight just restarts from the
+  /// current offset.
+  void _animateTo(double target, {VoidCallback? onDone}) {
+    _animFrom = _dragDx;
+    _animTo = target;
+    _animDone = onDone;
+    _anim.forward(from: 0);
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    if (_dismissing) return;
+    _anim.stop();
+    _tracking = true;
+    _dragging = false;
+    _startX = event.position.dx;
+    _startY = event.position.dy;
+    _lastX = event.position.dx;
+    _lastTime = event.timeStamp;
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    if (!_tracking || _dismissing) return;
+    final dx = event.position.dx - _startX;
+    final dy = event.position.dy - _startY;
+    if (!_dragging) {
+      if (dx > 10 && dx > dy.abs() * 1.5) {
+        _dragging = true;
+      } else if (dy.abs() > 16 && dy.abs() > dx) {
+        // Clearly vertical: this is a list scroll, not a delete.
+        _tracking = false;
+        return;
+      } else {
+        return;
+      }
+    }
+    _lastX = event.position.dx;
+    _lastTime = event.timeStamp;
+    setState(() => _dragDx = dx > 160 ? 160.0 : dx);
+  }
+
+  void _onPointerUp(PointerUpEvent event) {
+    if (!_tracking) return;
+    _tracking = false;
+    if (!_dragging) return;
+    final dtMicros = (event.timeStamp - _lastTime).inMicroseconds;
+    final velocity = dtMicros > 0
+        ? (event.position.dx - _lastX) / dtMicros * 1000000
+        : 0.0;
+    if (_dragDx >= _confirmDx ||
+        (_dragDx >= _flingDx && velocity > _flingVelocity)) {
+      _dismissing = true;
+      final width = context.size?.width ?? 320.0;
+      _animateTo(width, onDone: () {
+        if (mounted) widget.onDelete();
+      });
+    } else {
+      _animateTo(0);
+    }
+  }
+
+  void _onPointerCancel(PointerCancelEvent event) {
+    if (!_tracking) return;
+    _tracking = false;
+    if (_dragging) _animateTo(0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reveal = _dragDx >= _confirmDx ? 1.0 : _dragDx / _confirmDx;
+    return Listener(
+      onPointerDown: _onPointerDown,
+      onPointerMove: _onPointerMove,
+      onPointerUp: _onPointerUp,
+      onPointerCancel: _onPointerCancel,
+      child: Stack(
+        children: [
+          // Delete background, revealed as the row slides right.
+          Positioned.fill(
+            child: Container(
+              color: const Color(0xFFB3261E),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              alignment: Alignment.centerLeft,
+              child: Opacity(
+                opacity: reveal,
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.delete_outline,
+                        size: 20, color: Colors.white),
+                    SizedBox(width: 6),
+                    Text(
+                      '削除',
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Transform.translate(
+            offset: Offset(_dragDx, 0),
+            child: widget.child,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// The sidebar overlay: opened only by tapping the floating pill.
 /// Top is a flexible user-chosen widget area (empty by default); the
 /// tab list is a dense vertical list whose height is capped by the
 /// list-length setting; the bottom has the project bar at thumb reach
 /// and the fixed 3 slots (本体 / 子 / 履歴) plus the widget-picker
-/// grid button. Closes by left swipe, scrim tap, or ×.
+/// grid button. Closes by left swipe, scrim tap, or ×. Tab rows can
+/// be swiped right to delete them; a deleted tab lands in the history
+/// slot, where tapping its row restores it.
 class SidebarOverlay extends StatefulWidget {
   const SidebarOverlay({
     super.key,
@@ -175,6 +386,9 @@ class SidebarOverlay extends StatefulWidget {
     required this.settings,
     required this.onSettingsChanged,
     required this.onOpenSettings,
+    required this.onDeleteTab,
+    required this.onRestoreHistory,
+    this.restorableHistory = const {},
     required this.history,
   });
 
@@ -199,6 +413,17 @@ class SidebarOverlay extends StatefulWidget {
 
   /// Opens the dedicated settings screen.
   final VoidCallback onOpenSettings;
+
+  /// Deletes the tab with this id (right swipe on its row).
+  final ValueChanged<String> onDeleteTab;
+
+  /// Restores a tab closed earlier, by its history display string.
+  final ValueChanged<String> onRestoreHistory;
+
+  /// History entries that can be restored (a closed tab was stored
+  /// for them). Seed entries have no stored tab and do nothing.
+  final Set<String> restorableHistory;
+
   final List<String> history;
 
   @override
@@ -379,6 +604,53 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                           ],
                         ),
                       ),
+                      // One-time hint for the right-swipe delete: shown
+                      // until the first delete (or until it is
+                      // dismissed), then never again. The settings
+                      // screen explains the gesture permanently.
+                      if (!widget.settings.deleteHintShown)
+                        Padding(
+                          padding:
+                              const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: VbColors.surfaceMuted,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: VbColors.border),
+                            ),
+                            child: Row(
+                              children: [
+                                const Expanded(
+                                  child: Text(
+                                    'タブを右へスワイプすると削除できます。削除したタブは履歴から復元できます。',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: VbColors.muted,
+                                    ),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () =>
+                                      widget.onSettingsChanged(
+                                    widget.settings.copyWith(
+                                        deleteHintShown: true),
+                                  ),
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: VbColors.text,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8),
+                                    minimumSize: const Size(0, 32),
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  child: const Text('わかった'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       // Tab list: height is content height capped by
                       // the list-length setting, never an Expanded that
                       // fills the whole sidebar with empty space.
@@ -390,37 +662,49 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                                   if (pinned.isNotEmpty)
                                     const _SectionHeader(label: 'ピン留め'),
                                   for (final t in pinned)
-                                    TabRow(
-                                      title: t.title,
-                                      domain: t.domain,
-                                      stateLabel: _stateLabel(t.state),
-                                      height: rowHeight,
-                                      active: t.id == widget.activeTabId,
-                                      subCount: t.subpages.length > 1
-                                          ? t.subpages.length - 1
-                                          : 0,
-                                      titleFontSize:
-                                          widget.settings.titleFontSize,
-                                      metaFontSize:
-                                          widget.settings.metaFontSize,
-                                      onTap: () => widget.onSelectTab(t.id),
+                                    SwipeToDeleteTabRow(
+                                      key: ValueKey('delete-${t.id}'),
+                                      onDelete: () =>
+                                          widget.onDeleteTab(t.id),
+                                      child: TabRow(
+                                        title: t.title,
+                                        domain: t.domain,
+                                        stateLabel: _stateLabel(t.state),
+                                        height: rowHeight,
+                                        active: t.id == widget.activeTabId,
+                                        subCount: t.subpages.length > 1
+                                            ? t.subpages.length - 1
+                                            : 0,
+                                        titleFontSize:
+                                            widget.settings.titleFontSize,
+                                        metaFontSize:
+                                            widget.settings.metaFontSize,
+                                        onTap: () =>
+                                            widget.onSelectTab(t.id),
+                                      ),
                                     ),
                                   const _SectionHeader(label: '今日'),
                                   for (final t in today)
-                                    TabRow(
-                                      title: t.title,
-                                      domain: t.domain,
-                                      stateLabel: _stateLabel(t.state),
-                                      height: rowHeight,
-                                      active: t.id == widget.activeTabId,
-                                      subCount: t.subpages.length > 1
-                                          ? t.subpages.length - 1
-                                          : 0,
-                                      titleFontSize:
-                                          widget.settings.titleFontSize,
-                                      metaFontSize:
-                                          widget.settings.metaFontSize,
-                                      onTap: () => widget.onSelectTab(t.id),
+                                    SwipeToDeleteTabRow(
+                                      key: ValueKey('delete-${t.id}'),
+                                      onDelete: () =>
+                                          widget.onDeleteTab(t.id),
+                                      child: TabRow(
+                                        title: t.title,
+                                        domain: t.domain,
+                                        stateLabel: _stateLabel(t.state),
+                                        height: rowHeight,
+                                        active: t.id == widget.activeTabId,
+                                        subCount: t.subpages.length > 1
+                                            ? t.subpages.length - 1
+                                            : 0,
+                                        titleFontSize:
+                                            widget.settings.titleFontSize,
+                                        metaFontSize:
+                                            widget.settings.metaFontSize,
+                                        onTap: () =>
+                                            widget.onSelectTab(t.id),
+                                      ),
                                     ),
                                 ],
                               )
@@ -455,12 +739,21 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                                         TabRow(
                                           title: h,
                                           domain: '',
-                                          stateLabel: '',
+                                          stateLabel: widget
+                                                  .restorableHistory
+                                                  .contains(h)
+                                              ? 'タップで復元'
+                                              : '',
                                           height: rowHeight,
                                           titleFontSize: widget
                                               .settings.titleFontSize,
                                           metaFontSize:
                                               widget.settings.metaFontSize,
+                                          onTap: widget.restorableHistory
+                                                  .contains(h)
+                                              ? () => widget
+                                                  .onRestoreHistory(h)
+                                              : null,
                                         ),
                                     ],
                                   ),

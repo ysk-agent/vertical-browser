@@ -29,6 +29,7 @@ class VbSettingKeys {
   static const widgetAreaMax = 'vb_widget_area_max';
   static const widgetAreaVisible = 'vb_widget_area_visible';
   static const pillTop = 'vb_pill_top';
+  static const deleteHintShown = 'vb_delete_hint_shown';
 }
 
 /// One snapshot of every UI setting the settings screen can change.
@@ -45,6 +46,7 @@ class VbSettings {
     required this.widgetAreaMax,
     required this.widgetAreaVisible,
     required this.pillTop,
+    required this.deleteHintShown,
   });
 
   /// Preset index for the tab-list length: 0 short, 1 standard, 2 long.
@@ -79,6 +81,11 @@ class VbSettings {
   /// mock). Dragging the pill stores the dragged position here.
   final double pillTop;
 
+  /// Whether the one-time "swipe right to delete" hint in the tab
+  /// list has been shown (and dismissed or acted on). Shown once, on
+  /// the first sidebar open after the gesture exists; never again.
+  final bool deleteHintShown;
+
   static const defaults = VbSettings(
     listLength: 1,
     rowHeight: 1,
@@ -89,6 +96,7 @@ class VbSettings {
     widgetAreaMax: 0.30,
     widgetAreaVisible: true,
     pillTop: -1,
+    deleteHintShown: false,
   );
 
   /// Max visible tab rows per list-length preset (short / standard /
@@ -108,6 +116,7 @@ class VbSettings {
     double? widgetAreaMax,
     bool? widgetAreaVisible,
     double? pillTop,
+    bool? deleteHintShown,
   }) {
     return VbSettings(
       listLength: listLength ?? this.listLength,
@@ -119,6 +128,7 @@ class VbSettings {
       widgetAreaMax: widgetAreaMax ?? this.widgetAreaMax,
       widgetAreaVisible: widgetAreaVisible ?? this.widgetAreaVisible,
       pillTop: pillTop ?? this.pillTop,
+      deleteHintShown: deleteHintShown ?? this.deleteHintShown,
     );
   }
 
@@ -134,6 +144,7 @@ class VbSettings {
         VbSettingKeys.widgetAreaMax: widgetAreaMax,
         VbSettingKeys.widgetAreaVisible: widgetAreaVisible,
         VbSettingKeys.pillTop: pillTop,
+        VbSettingKeys.deleteHintShown: deleteHintShown,
       };
 
   @override
@@ -147,7 +158,8 @@ class VbSettings {
       other.projectFontSize == projectFontSize &&
       other.widgetAreaMax == widgetAreaMax &&
       other.widgetAreaVisible == widgetAreaVisible &&
-      other.pillTop == pillTop;
+      other.pillTop == pillTop &&
+      other.deleteHintShown == deleteHintShown;
 
   @override
   int get hashCode => Object.hash(
@@ -160,6 +172,7 @@ class VbSettings {
         widgetAreaMax,
         widgetAreaVisible,
         pillTop,
+        deleteHintShown,
       );
 }
 
@@ -202,6 +215,9 @@ class VbSettingsStore {
           prefs.getBool(VbSettingKeys.widgetAreaVisible) ??
               d.widgetAreaVisible,
       pillTop: prefs.getDouble(VbSettingKeys.pillTop) ?? d.pillTop,
+      deleteHintShown:
+          prefs.getBool(VbSettingKeys.deleteHintShown) ??
+              d.deleteHintShown,
     );
   }
 

@@ -288,6 +288,7 @@ void main() {
       widgetAreaMax: 0.40,
       widgetAreaVisible: false,
       pillTop: 300,
+      deleteHintShown: true,
     );
     final written =
         await VbSettingsStore.saveTo(prefs, changed, VbSettings.defaults);
@@ -402,4 +403,149 @@ void main() {
   // unset in unit tests (see the pool's hasSpare seam for a future
   // fake-platform test). The deferred rebuild is verified by
   // flutter analyze + the CI build + emulator hot-reload checks.
+
+  testWidgets('right swipe deletes a tab and adds it to history',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    // One-time hint is shown before the first delete.
+    expect(
+      find.text('タブを右へスワイプすると削除できます。削除したタブは履歴から復元できます。'),
+      findsOneWidget,
+    );
+
+    await tester.drag(
+      find.text('Flutter documentation'),
+      const Offset(200, 0),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Flutter documentation'), findsNothing);
+    // The hint is gone after the first delete.
+    expect(
+      find.text('タブを右へスワイプすると削除できます。削除したタブは履歴から復元できます。'),
+      findsNothing,
+    );
+    // No undo SnackBar: the undo is the history slot.
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.text('元に戻す'), findsNothing);
+
+    await tester.tap(find.text('履歴').last);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Flutter documentation — 閉じたタブ'),
+      findsOneWidget,
+    );
+    // A restorable history row says so on its second line.
+    expect(find.text('タップで復元'), findsOneWidget);
+  });
+
+  testWidgets('vertical, diagonal and short drags do not delete a tab',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    // Straight vertical: a list scroll.
+    await tester.drag(
+      find.text('Flutter documentation'),
+      const Offset(0, 120),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Flutter documentation'), findsOneWidget);
+
+    // Diagonal, vertical-dominant: also a scroll.
+    await tester.drag(
+      find.text('Flutter documentation'),
+      const Offset(30, 100),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Flutter documentation'), findsOneWidget);
+
+    // Short horizontal drag, past the 10px grab but short of the
+    // 80px confirm and too slow for the fling path: slides back.
+    await tester.drag(
+      find.text('Flutter documentation'),
+      const Offset(60, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Flutter documentation'), findsOneWidget);
+  });
+
+  testWidgets('deleted tab is restored by tapping its history row',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    await tester.drag(
+      find.text('Flutter documentation'),
+      const Offset(200, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Flutter documentation'), findsNothing);
+
+    await tester.tap(find.text('履歴').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Flutter documentation — 閉じたタブ'));
+    await tester.pumpAndSettle();
+
+    // Restoring closes the sidebar and activates the tab.
+    expect(find.text('ピン留め'), findsNothing);
+    expect(find.text('Flutter documentation'), findsWidgets);
+
+    // The history entry is gone once restored.
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+    // The title also shows in the main content placeholder and the
+    // bottom pill behind the sidebar, so scope to the sidebar row.
+    expect(
+      find.descendant(
+        of: find.byType(SidebarOverlay),
+        matching: find.text('Flutter documentation'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('履歴').last);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Flutter documentation — 閉じたタブ'),
+      findsNothing,
+    );
+  });
+
+  testWidgets('deleting the last tab opens a fresh blank tab',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    for (final title in [
+      'Flutter documentation',
+      'vertical-browser',
+      'Muse',
+      'Zen Browser',
+    ]) {
+      // 'Zen Browser' also shows in the main content behind the
+      // sidebar, so scope the drag to the sidebar row itself.
+      final row = find.descendant(
+        of: find.byType(SidebarOverlay),
+        matching: find.text(title),
+      );
+      await tester.drag(row, const Offset(200, 0));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(SidebarOverlay),
+          matching: find.text(title),
+        ),
+        findsNothing,
+      );
+    }
+
+    // No crash on an empty list: a blank tab takes over.
+    expect(find.text('新しいタブ'), findsWidgets);
+  });
 }
