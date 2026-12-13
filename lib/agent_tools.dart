@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'models.dart';
+import 'native_webview.dart';
 import 'ripgrep.dart';
 
 /// Tool registry for the in-app agent (pi-harness-style minimal Kotlin
@@ -34,15 +37,37 @@ class AgentTool {
 class AgentTools {
   /// Builds the tool list. [ripgrep] serves `searchMd`; [tabs] is a
   /// getter for the current tab list, used by `searchTabs`.
+  /// [webView] serves `readPage` through the natively-hosted
+  /// WebView; without it `readPage` stays a stub.
   static List<AgentTool> build({
     required RipgrepService ripgrep,
     required List<BrowserTab> Function() tabs,
+    NativeWebView? webView,
   }) {
     return [
-      const AgentTool(
+      AgentTool(
         name: 'readPage',
         description: 'Read the active tab page as text.',
-        run: _notYetWired,
+        run: (args) async {
+          if (webView == null) return 'not yet wired in the v0 harness';
+          final raw = await webView
+              .evaluateJavascript('document.body.innerText');
+          if (raw == null) return 'the page has no readable text';
+          // The native side returns the JSON-encoded value, so a
+          // string comes back quoted with escapes. Decode it
+          // properly instead of stripping quotes (which would eat
+          // quotation marks inside the text).
+          String text;
+          try {
+            final decoded = jsonDecode(raw);
+            text = decoded is String ? decoded : raw;
+          } catch (_) {
+            text = raw.replaceAll('"', '');
+          }
+          text = text.trim();
+          if (text.isEmpty) return 'the page has no readable text';
+          return text;
+        },
       ),
       const AgentTool(
         name: 'saveMd',

@@ -14,10 +14,17 @@ class BottomPill extends StatefulWidget {
     super.key,
     required this.tab,
     required this.onSelectSubpage,
+    this.onChipsChanged,
   });
 
   final BrowserTab tab;
   final ValueChanged<int> onSelectSubpage;
+
+  /// Reports when the long-press chip row opens or closes. The
+  /// parent (BrowserScreen) uses it for touch routing: while the
+  /// chips are open every touch goes to Flutter, because the chips
+  /// extend above the pill's own bounds.
+  final ValueChanged<bool>? onChipsChanged;
 
   @override
   State<BottomPill> createState() => _BottomPillState();
@@ -30,6 +37,13 @@ class _BottomPillState extends State<BottomPill> {
   void _select(int i) {
     widget.onSelectSubpage(i);
     setState(() => _showChips = false);
+    widget.onChipsChanged?.call(false);
+  }
+
+  void _toggleChips() {
+    final next = !_showChips;
+    setState(() => _showChips = next);
+    widget.onChipsChanged?.call(next);
   }
 
   @override
@@ -64,7 +78,7 @@ class _BottomPillState extends State<BottomPill> {
             ),
           ),
         GestureDetector(
-          onLongPress: () => setState(() => _showChips = !_showChips),
+          onLongPress: _toggleChips,
           onHorizontalDragUpdate: (d) => _dragDx += d.delta.dx,
           onHorizontalDragEnd: (_) {
             if (_dragDx > 24 && tab.activeSubpage < tab.subpages.length - 1) {
@@ -160,12 +174,19 @@ class LeftPill extends StatefulWidget {
     required this.onSendShortcut,
     required this.top,
     required this.onMoved,
+    this.onDrawerChanged,
   });
 
   final VoidCallback onOpenSidebar;
   final ValueChanged<String> onSendShortcut;
   final double top;
   final ValueChanged<double> onMoved;
+
+  /// Reports when the long-press arc drawer opens or closes. The
+  /// parent (BrowserScreen) uses it for touch routing: while the
+  /// drawer is open every touch goes to Flutter, because the drawer
+  /// items extend beyond the pill's own bounds.
+  final ValueChanged<bool>? onDrawerChanged;
 
   @override
   State<LeftPill> createState() => _LeftPillState();
@@ -210,6 +231,7 @@ class _LeftPillState extends State<LeftPill> {
       _hoverIndex = -1;
       _mode = _PillMode.pending;
     });
+    widget.onDrawerChanged?.call(false);
   }
 
   double _clampTop(double top) => top.clamp(70, _screenHeight - 70);
@@ -226,6 +248,7 @@ class _LeftPillState extends State<LeftPill> {
         _mode = _PillMode.drawer;
         _drawerOpen = true;
       });
+      widget.onDrawerChanged?.call(true);
     });
   }
 
@@ -278,6 +301,7 @@ class _LeftPillState extends State<LeftPill> {
           _hoverIndex = -1;
           _mode = _PillMode.pending;
         });
+        widget.onDrawerChanged?.call(false);
       }
       return;
     }
@@ -303,6 +327,7 @@ class _LeftPillState extends State<LeftPill> {
         _hoverIndex = -1;
         _mode = _PillMode.pending;
       });
+      widget.onDrawerChanged?.call(false);
     } else if (_mode == _PillMode.dragging) {
       final top = _dragTop;
       setState(() => _mode = _PillMode.pending);

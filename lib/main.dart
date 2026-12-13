@@ -1,30 +1,23 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
-import 'package:webview_flutter/webview_flutter.dart';
 
 import 'models.dart';
+import 'native_webview.dart';
 import 'ripgrep.dart';
 import 'search.dart';
 import 'settings.dart';
-import 'webview_performance.dart';
-import 'webview_warm.dart';
 import 'widgets/pills.dart';
 import 'widgets/project_sheet.dart';
 import 'widgets/search_button.dart';
 import 'widgets/settings_screen.dart';
 import 'widgets/sidebar.dart';
 
-final _warmPool = WebViewWarmPool();
-
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  // Warm the WebView at startup so the first tab opens fast.
-  try {
-    _warmPool.warm();
-  } catch (_) {
-    // Warm-up is best-effort.
-  }
+  // The native WebView is created warm by MainActivity at startup;
+  // there is no Dart-side warm-up any more.
   runApp(const VerticalBrowserApp());
 }
 
@@ -132,18 +125,39 @@ class _BrowserScreenState extends State<BrowserScreen> {
   /// logcat) through [VbSettingsStore.save].
   VbSettings _settings = VbSettings.defaults;
 
-  /// Only the active tab owns a WebViewController. Switching tabs drops
-  /// the previous tab's controller — its platform view is disposed when
-  /// its WebViewWidget leaves the tree — instead of keeping one live
-  /// controller per tab forever. The warm pool holds at most one spare,
-  /// so at most two WebViews exist at any time.
-  WebViewController? _activeController;
-  String? _controllerTabId;
-  String? _controllerUrl;
+  /// The natively-hosted WebView (MainActivity owns it; this is
+  /// Dart's handle on it). A single WebView is reused across tabs
+  /// and subpages — only the active tab's URL is ever loaded into
+  /// it, exactly as the old per-tab controller worked, but without
+  /// a platform view in Flutter's tree.
+  final _nativeWebView = NativeWebView();
+
+  /// Last URL loaded into the native WebView. Skips reloading the
+  /// same URL, and guards the page-finished handler against stale
+  /// finishes from a previous navigation.
+  String? _loadedUrl;
 
   /// Title fetch for the current load, deferred until the page
   /// settles (see [DeferredTitleFetch]). One fetch per load, max.
   final _titleFetch = DeferredTitleFetch();
+
+  // Touch routing (native WebView behind the FlutterView): the
+  // small overlay widgets that must receive touches, by GlobalKey
+  // so their screen rects can be reported to Kotlin after layout.
+  final _leftPillKey = GlobalKey();
+  final _bottomPillKey = GlobalKey();
+  final _searchButtonKey = GlobalKey();
+
+  /// True while a pill popup is open (left-pill drawer, bottom-pill
+  /// chips). While set, every touch goes to Flutter, because the
+  /// popup extends beyond its pill's bounds.
+  bool _pillDrawerOpen = false;
+  bool _bottomChipsOpen = false;
+
+  /// Last touch-region report sent to Kotlin, as a string key.
+  /// Reports are only sent when something changed, so layout
+  /// passes do not spam the channel.
+  String _lastTouchRegionsKey = '';
 
   // Smart search history (SharedPreferences, vb_search_history) and
   // the last-used search mode, for the search sheet.
@@ -164,7 +178,51 @@ class _BrowserScreenState extends State<BrowserScreen> {
     _tabs = seedTabs();
     _activeProjectId = _projects.first.id;
     _activeTabId = _tabs.first.id;
-    _ensureController();
+    _nativeWebView.onPageStarted = (url) {
+      // A new navigation starts: drop any title fetch pending for
+      // the previous page and allow the new load to fetch. The
+      // WebView may have navigated itself (a link tap), so the
+      // loaded URL is updated here too.
+      _titleFetch.reset();
+      _loadedUrl = url;
+      if (!mounted) return;
+      final tab = _activeTab;
+      if (tab.state != TabState.loading) {
+        setState(() => tab.state = TabState.loading);
+      }
+    };
+    _nativeWebView.onPageFinished = (url) {
+      if (!mounted) return;
+      // Ignore a stale finish from a previous navigation.
+      if (url != _loadedUrl) return;
+      final tab = _activeTab;
+      // State only, no JavaScript yet: the title fetch is deferred
+      // through [_titleFetch] so the platform-channel round trip
+      // runs after the page settles instead of in the same frame as
+      // the load finishing. The title setState below runs at most
+      // once per load, and only if the title actually changed.
+      if (tab.state != TabState.loaded) {
+        setState(() => tab.state = TabState.loaded);
+      }
+      _titleFetch.arm(() async {
+        if (!mounted) return;
+        String? newTitle;
+        try {
+          final title =
+              await _nativeWebView.evaluateJavascript('document.title');
+          final text = (title ?? '').replaceAll('"', '');
+          if (text.isNotEmpty) newTitle = text;
+        } catch (_) {
+          // Title lookup is best-effort.
+        }
+        if (!mounted || newTitle == null || newTitle == tab.title) {
+          return;
+        }
+        final title = newTitle;
+        setState(() => tab.title = title);
+      });
+    };
+    _ensureWebView();
     _loadSettings();
     _loadSearchHistory();
     // Best-effort: make the bundled ripgrep usable for the agent's
@@ -177,8 +235,6 @@ class _BrowserScreenState extends State<BrowserScreen> {
   void dispose() {
     _voiceTimer?.cancel();
     _titleFetch.dispose();
-    _warmPool.dispose();
-    _activeController = null;
     super.dispose();
   }
 
@@ -215,97 +271,89 @@ class _BrowserScreenState extends State<BrowserScreen> {
       (p) => p.id == _activeProjectId,
       orElse: () => _projects.first);
 
-  /// Ensures the active tab has a controller. Called from initState and
-  /// from tab/subpage selection only — never from build(), so a rebuild
-  /// can no longer re-trigger a load. _ensureController is the only
-  /// place that calls loadRequest, and it skips reloading the same URL.
-  void _ensureController() {
+  /// Ensures the active tab's URL is loaded into the native
+  /// WebView. Called from initState and from tab/subpage selection
+  /// only — never from build(), so a rebuild can no longer
+  /// re-trigger a load. This is the only place that loads a URL,
+  /// and it skips reloading the same URL.
+  void _ensureWebView() {
     if (!widget.enableWebView) return;
     final tab = _activeTab;
-    if (_activeController != null && _controllerTabId == tab.id) {
-      if (_controllerUrl != tab.activeUrl) {
-        _controllerUrl = tab.activeUrl;
-        _titleFetch.reset();
-        _activeController!.loadRequest(Uri.parse(tab.activeUrl));
-      }
-      return;
-    }
-    // New tab: drop the old controller and take the warm one.
-    _activeController = null;
-    _controllerTabId = null;
-    _controllerUrl = null;
+    if (_loadedUrl == tab.activeUrl) return;
+    _loadedUrl = tab.activeUrl;
     _titleFetch.reset();
-    final controller = _warmPool.take();
-    final ctrl = controller;
-    controller.setNavigationDelegate(
-      NavigationDelegate(
-        onPageStarted: (_) {
-          // A new navigation starts: drop any title fetch pending
-          // for the previous page and allow the new load to fetch.
-          _titleFetch.reset();
-          if (mounted &&
-              tab.id == _activeTabId &&
-              tab.state != TabState.loading) {
-            setState(() => tab.state = TabState.loading);
-          }
-        },
-        onPageFinished: (_) {
-          if (!mounted || tab.id != _activeTabId) return;
-          // State only, no JavaScript yet: the title fetch is
-          // deferred through [_titleFetch] so the platform-channel
-          // round trip runs after the page settles instead of in the
-          // same frame as the load finishing. The title setState
-          // below runs at most once per load, and only if the title
-          // actually changed.
-          if (tab.state != TabState.loaded) {
-            setState(() => tab.state = TabState.loaded);
-          }
-          _titleFetch.arm(() async {
-            if (!mounted || tab.id != _activeTabId) return;
-            String? newTitle;
-            try {
-              final title = await ctrl
-                  .runJavaScriptReturningResult('document.title');
-              final text = title.toString().replaceAll('"', '');
-              if (text.isNotEmpty) newTitle = text;
-            } catch (_) {
-              // Title lookup is best-effort.
-            }
-            if (!mounted ||
-                newTitle == null ||
-                newTitle == tab.title) {
-              return;
-            }
-            final title = newTitle;
-            setState(() => tab.title = title);
-          });
-        },
-      ),
+    unawaited(_nativeWebView.loadUrl(tab.activeUrl));
+  }
+
+  /// Reports the Flutter touch regions to Kotlin after layout, so
+  /// MainActivity can route each gesture: inside a reported rect,
+  /// or while Flutter owns the whole screen, the touch goes to
+  /// Flutter; otherwise it is dispatched straight to the native
+  /// WebView behind the FlutterView. Only sends when something
+  /// changed. Called from a post-frame callback after every build,
+  /// and after a pill popup opens or closes (which does not rebuild
+  /// this widget, so the build hook alone would miss it).
+  void _reportTouchRegions() {
+    if (!widget.enableWebView || !mounted) return;
+    // A modal route on top (search sheet, project sheet) owns the
+    // screen, as do the full-screen sidebar and voice modal.
+    final modalOpen = ModalRoute.of(context)?.isCurrent == false;
+    final flutterHandlesAll = _sidebarOpen ||
+        _voiceActive ||
+        modalOpen ||
+        _pillDrawerOpen ||
+        _bottomChipsOpen;
+    final rects = <ui.Rect>[];
+    if (!flutterHandlesAll) {
+      for (final key in [
+        _leftPillKey,
+        _bottomPillKey,
+        _searchButtonKey,
+      ]) {
+        final box =
+            key.currentContext?.findRenderObject() as RenderBox?;
+        if (box != null && box.hasSize) {
+          final origin = box.localToGlobal(Offset.zero);
+          rects.add(ui.Rect.fromLTWH(
+            origin.dx,
+            origin.dy,
+            box.size.width,
+            box.size.height,
+          ));
+        }
+      }
+    }
+    final key = '$flutterHandlesAll|${rects.map((r) =>
+        '${r.left.toInt()},${r.top.toInt()},'
+        '${r.right.toInt()},${r.bottom.toInt()}').join(';')}';
+    if (key == _lastTouchRegionsKey) return;
+    _lastTouchRegionsKey = key;
+    unawaited(_nativeWebView.setTouchRegions(
+      rects: rects,
+      flutterHandlesAll: flutterHandlesAll,
+    ));
+  }
+
+  /// Schedules a touch-region report after the current frame (for
+  /// pill popup open/close, which does not rebuild this widget).
+  void _scheduleTouchRegionReport() {
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _reportTouchRegions(),
     );
-    _activeController = controller;
-    _controllerTabId = tab.id;
-    _controllerUrl = tab.activeUrl;
-    controller.loadRequest(Uri.parse(tab.activeUrl));
-    // Raise the renderer priority once the WebViewWidget is attached:
-    // the Kotlin side walks the view hierarchy, so the platform view
-    // must be in the tree. The service retries if it is not yet.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(WebViewPerformance().boostRendererPriority());
-    });
   }
 
   void _selectTab(String id) {
     setState(() {
       _activeTabId = id;
       _sidebarOpen = false;
-      _ensureController();
+      _ensureWebView();
     });
   }
 
   void _selectSubpage(int index) {
     setState(() {
       _activeTab.activeSubpage = index;
-      _ensureController();
+      _ensureWebView();
     });
   }
 
@@ -342,7 +390,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
           _activeTabId =
               _tabs[index < _tabs.length ? index : _tabs.length - 1].id;
         }
-        _ensureController();
+        _ensureWebView();
       }
     });
     // The first delete teaches the gesture; the hint never shows
@@ -362,7 +410,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       _tabs.add(tab);
       _activeTabId = tab.id;
       _sidebarOpen = false;
-      _ensureController();
+      _ensureWebView();
     });
   }
 
@@ -401,7 +449,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       ].take(SearchHistory.maxEntries).toList();
       _lastSearchMode = mode;
       tab.activeSubpage = tab.subpages.length - 1;
-      _ensureController();
+      _ensureWebView();
     });
   }
 
@@ -461,26 +509,30 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // The controller is owned by _ensureController(), not by build():
-    // build only reads the field.
-    final controller = _activeController;
     // Pill default: 56% of the screen height (thumb reach, like the
     // mock); a dragged position is remembered in SharedPreferences
     // (settings.pillTop, -1 means "not set").
     final pillTop = _settings.pillTop < 0
         ? MediaQuery.of(context).size.height * 0.56
         : _settings.pillTop;
+    // Report the Flutter touch regions after layout, so Kotlin can
+    // route gestures to Flutter or to the native WebView behind it.
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _reportTouchRegions(),
+    );
     return Scaffold(
+      // Transparent: the natively-hosted WebView renders behind
+      // this Flutter surface, so the Scaffold must not paint an
+      // opaque background over it. (The settings screen keeps its
+      // own opaque Scaffold background.)
+      backgroundColor: Colors.transparent,
       body: Stack(
         children: [
-          // Browser content. The RepaintBoundary isolates the
-          // platform view's layer so a Flutter repaint does not
-          // force the WebView to re-render, and vice versa: while
-          // the WebView scrolls, the engine only re-composites
-          // this cached layer instead of re-rasterizing the tree.
-          if (controller != null)
-            RepaintBoundary(child: WebViewWidget(controller: controller))
-          else
+          // No WebViewWidget here: the native WebView (owned by
+          // MainActivity) renders behind this transparent surface.
+          // When the WebView is disabled (widget tests) show a
+          // placeholder so the active tab title stays findable.
+          if (!widget.enableWebView)
             Container(
               color: VbColors.background,
               child: Center(
@@ -496,12 +548,17 @@ class _BrowserScreenState extends State<BrowserScreen> {
           // child of this Stack; its inner content is cached inside
           // LeftPill instead.)
           LeftPill(
+            key: _leftPillKey,
             top: pillTop,
             onOpenSidebar: () => setState(() => _sidebarOpen = true),
             onSendShortcut: (shortcut) =>
                 _showSnack('$shortcut を送信しました（スタブ）'),
             onMoved: (top) =>
                 _applySettings(_settings.copyWith(pillTop: top)),
+            onDrawerChanged: (open) {
+              _pillDrawerOpen = open;
+              _scheduleTouchRegionReport();
+            },
           ),
           // Bottom-centre single pill: subpage switcher.
           Positioned(
@@ -511,8 +568,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
             child: Center(
               child: RepaintBoundary(
                 child: BottomPill(
+                  key: _bottomPillKey,
                   tab: _activeTab,
                   onSelectSubpage: _selectSubpage,
+                  onChipsChanged: (open) {
+                    _bottomChipsOpen = open;
+                    _scheduleTouchRegionReport();
+                  },
                 ),
               ),
             ),
@@ -523,12 +585,12 @@ class _BrowserScreenState extends State<BrowserScreen> {
             bottom: 16,
             child: RepaintBoundary(
               child: SearchButton(
+                key: _searchButtonKey,
                 onTap: () => _openSearchSheet(''),
                 onVoiceStart: _onVoiceStart,
                 // Only rebuild when the cancel state actually flips:
                 // the long-press move callback fires on every pointer
-                // move, and each setState rebuilds the whole screen
-                // including the WebViewWidget.
+                // move, and each setState rebuilds the whole screen.
                 onVoiceMove: (cancelled) {
                   if (cancelled != _voiceCancelled) {
                     setState(() => _voiceCancelled = cancelled);
@@ -572,6 +634,12 @@ class _BrowserScreenState extends State<BrowserScreen> {
               restorableHistory: _closedTabs.keys.toSet(),
               onOpenSettings: () {
                 setState(() => _sidebarOpen = false);
+                // The settings screen is opaque: hide the native
+                // WebView behind it so it does not keep rendering,
+                // and show it again on return.
+                if (widget.enableWebView) {
+                  unawaited(_nativeWebView.setVisible(false));
+                }
                 Navigator.push(
                   context,
                   MaterialPageRoute<void>(
@@ -580,7 +648,12 @@ class _BrowserScreenState extends State<BrowserScreen> {
                       onSettingsChanged: _applySettings,
                     ),
                   ),
-                );
+                ).then((_) {
+                  if (!mounted) return;
+                  if (widget.enableWebView) {
+                    unawaited(_nativeWebView.setVisible(true));
+                  }
+                });
               },
               history: _history,
             ),

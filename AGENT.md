@@ -131,7 +131,8 @@ benchmark numbers. The search sheet, for example, slides in from
 the left with an Apple-style ease-out (fast start, smooth
 deceleration), and the keyboard appears immediately on open.
 
-Keep the number of live WebViews low (active tab only, at most two
-at once), avoid whole-screen rebuilds on page load, and keep the
-sidebar list cheap: a tab row is favicon + title + domain + state,
-52 px by default, with its size adjustable in Settings.
+Keep exactly one live WebView (the active tab's URL, loaded into the
+single natively-hosted WebView MainActivity owns), avoid whole-screen
+rebuilds on page load, and keep the sidebar list cheap: a tab row is
+favicon + title + domain + state, 52 px by default, with its size
+adjustable in Settings.

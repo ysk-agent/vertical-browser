@@ -1,0 +1,181 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+/// The natively-hosted WebView (v0.1.14).
+///
+/// The WebView lives outside Flutter's view tree: MainActivity owns a
+/// single `android.webkit.WebView` added to the decor view behind the
+/// transparent FlutterView, so its frames go straight to
+/// SurfaceFlinger while Flutter draws only its small overlay UI.
+/// This service is Dart's handle on it, over the MethodChannel
+/// `dev.moriya.verticalbrowser/native_webview` (following the ripgrep
+/// channel pattern in MainActivity.kt).
+///
+/// Why not webview_flutter: measured on moto g05 (2026-12-14), a
+/// WebView inside Flutter's tree (hybrid composition) scrolled a
+/// heavy Google search page at ~60fps while a native-only Kotlin app
+/// reached ~74fps — even a minimal Flutter app with no overlay UI was
+/// capped at ~60fps. The engine's per-frame work for a platform view
+/// competes with the WebView renderer on the Helio G81. Hosting the
+/// WebView natively removes that work from Flutter's frame pipeline.
+///
+/// Events from Kotlin arrive on the same channel
+/// (`onPageStarted` / `onPageFinished` / `onTitleChanged` /
+/// `onUrlChanged`); the BrowserScreen sets the callbacks. The
+/// renderer priority (`RENDERER_PRIORITY_BOUND`) is applied by
+/// Kotlin at WebView creation, so there is no separate boost call.
+class NativeWebView {
+  NativeWebView({MethodChannel? channel})
+      : _channel = channel ?? const MethodChannel(_channelName) {
+    _channel.setMethodCallHandler(_handleMethodCall);
+  }
+
+  static const String _channelName =
+      'dev.moriya.verticalbrowser/native_webview';
+
+  /// Exposed for tests (channel/method name assertions).
+  @visibleForTesting
+  static String get channelName => _channelName;
+
+  final MethodChannel _channel;
+
+  /// Fired when a navigation starts. The argument is the URL.
+  void Function(String url)? onPageStarted;
+
+  /// Fired when a page finishes loading. The argument is the URL.
+  void Function(String url)? onPageFinished;
+
+  /// Fired when the page sets its title. The argument is the title
+  /// (empty when the page has none). Logged by the caller; the tab
+  /// title itself still comes from the deferred JavaScript fetch,
+  /// which catches titles set late by page scripts.
+  void Function(String title)? onTitleChanged;
+
+  /// Fired when the visited URL changes (e.g. a link tap navigates
+  /// the WebView in place). Logged by the caller; the tab model is
+  /// not updated for it, matching the previous webview_flutter
+  /// behaviour where in-page navigation stayed inside the WebView.
+  void Function(String url)? onUrlChanged;
+
+  Future<void> _handleMethodCall(MethodCall call) async {
+    switch (call.method) {
+      case 'onPageStarted':
+        final url = call.arguments?['url'] as String?;
+        if (url != null) onPageStarted?.call(url);
+      case 'onPageFinished':
+        final url = call.arguments?['url'] as String?;
+        if (url != null) onPageFinished?.call(url);
+      case 'onTitleChanged':
+        final title = call.arguments?['title'] as String?;
+        if (title != null) onTitleChanged?.call(title);
+      case 'onUrlChanged':
+        final url = call.arguments?['url'] as String?;
+        if (url != null) onUrlChanged?.call(url);
+    }
+  }
+
+  /// Loads [url] into the native WebView. Returns false when the
+  /// call could not be delivered (e.g. no native side in tests).
+  Future<bool> loadUrl(String url) async {
+    try {
+      await _channel.invokeMethod<void>('loadUrl', {'url': url});
+      return true;
+    } on Exception catch (e) {
+      debugPrint('VB_NATIVE_WEBVIEW loadUrl failed: $e');
+      return false;
+    }
+  }
+
+  /// Navigates back in the WebView's history. Returns true when it
+  /// went back.
+  Future<bool> goBack() async {
+    try {
+      return await _channel.invokeMethod<bool>('goBack') ?? false;
+    } on Exception catch (e) {
+      debugPrint('VB_NATIVE_WEBVIEW goBack failed: $e');
+      return false;
+    }
+  }
+
+  Future<bool> canGoBack() async {
+    try {
+      return await _channel.invokeMethod<bool>('canGoBack') ?? false;
+    } on Exception catch (e) {
+      debugPrint('VB_NATIVE_WEBVIEW canGoBack failed: $e');
+      return false;
+    }
+  }
+
+  Future<bool> goForward() async {
+    try {
+      return await _channel.invokeMethod<bool>('goForward') ?? false;
+    } on Exception catch (e) {
+      debugPrint('VB_NATIVE_WEBVIEW goForward failed: $e');
+      return false;
+    }
+  }
+
+  Future<void> reload() async {
+    try {
+      await _channel.invokeMethod<void>('reload');
+    } on Exception catch (e) {
+      debugPrint('VB_NATIVE_WEBVIEW reload failed: $e');
+    }
+  }
+
+  /// Evaluates [script] in the page and returns the result as a
+  /// string. The native side returns the JSON-encoded value, so a
+  /// string result comes back quoted (`"title"`) and a script with
+  /// no value returns null. Callers strip the quotes, as the
+  /// previous `runJavaScriptReturningResult` callers did.
+  Future<String?> evaluateJavascript(String script) async {
+    try {
+      return await _channel.invokeMethod<String>(
+        'evaluateJavascript',
+        {'script': script},
+      );
+    } on Exception catch (e) {
+      debugPrint('VB_NATIVE_WEBVIEW evaluateJavascript failed: $e');
+      return null;
+    }
+  }
+
+  /// Shows or hides the native WebView. Hiding is for opaque routes
+  /// pushed on top of the browser (e.g. the settings screen), so
+  /// the WebView does not keep rendering behind them.
+  Future<void> setVisible(bool visible) async {
+    try {
+      await _channel.invokeMethod<void>(
+        'setVisible',
+        {'visible': visible},
+      );
+    } on Exception catch (e) {
+      debugPrint('VB_NATIVE_WEBVIEW setVisible failed: $e');
+    }
+  }
+
+  /// Reports the screen rects (FlutterView coordinates) of the
+  /// small overlay widgets that must receive touches, and whether
+  /// Flutter currently owns the whole screen (sidebar, voice modal,
+  /// sheet, or a pill popup open). Kotlin routes each gesture at
+  /// ACTION_DOWN from this: inside a rect or while Flutter owns the
+  /// screen the touch goes to Flutter, otherwise it is dispatched
+  /// straight to the native WebView.
+  Future<void> setTouchRegions({
+    required List<Rect> rects,
+    required bool flutterHandlesAll,
+  }) async {
+    try {
+      await _channel.invokeMethod<void>('setTouchRegions', {
+        'rects': rects
+            .map((r) => [r.left, r.top, r.right, r.bottom])
+            .toList(),
+        'flutterHandlesAll': flutterHandlesAll,
+      });
+    } on Exception catch (e) {
+      debugPrint('VB_NATIVE_WEBVIEW setTouchRegions failed: $e');
+    }
+  }
+}

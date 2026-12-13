@@ -14,5 +14,10 @@
          This Theme is only used starting with V2 of Flutter's Android embedding. -->
     <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
         <item name="android:windowBackground">?android:colorBackground</item>
+        <!-- Required for the natively-hosted WebView (v0.1.14): the
+             Flutter background is transparent so the native WebView
+             behind the FlutterView shows through, and that only works
+             if the window's surface carries an alpha channel. -->
+        <item name="android:windowIsTranslucent">true</item>
     </style>
 </resources>

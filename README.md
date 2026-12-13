@@ -27,6 +27,11 @@ Application ID: `dev.moriya.verticalbrowser` (new ID).
   Tasks are also behind the UI; tabs are not inside a Task; the agent
   is an executor shown only as a display-only widget. No blue accent;
   neutral colours throughout.
+- v0.1.14: WebView moved out of Flutter's tree and hosted natively
+  by MainActivity (transparent FlutterView, touch routing at
+  ACTION_DOWN), so page frames go straight to SurfaceFlinger;
+  webview_flutter and the warm pool are gone. The agent's `readPage`
+  tool now reads through the native WebView.
 
 ## Structure
 
@@ -58,9 +63,14 @@ against an emulator for hot reload. Formal CI in this repo
 release APK. The VM runs `flutter analyze` / `flutter test` only;
 Gradle builds never run on the VM.
 
-Flutter is pinned to `3.50.1` in CI. WebView is warmed at startup
-(a warm `WebViewController` is prepared at launch and handed to a tab
-when it opens, so opening a tab never starts from a cold engine).
+Flutter is pinned to `3.50.1` in CI. The WebView is natively hosted
+since v0.1.14: MainActivity owns a single `android.webkit.WebView`
+behind the transparent FlutterView (created warm at startup, reused
+across tabs), so its frames go straight to SurfaceFlinger while
+Flutter draws only its overlay UI. Dart drives it through the
+`dev.moriya.verticalbrowser/native_webview` MethodChannel
+(`lib/native_webview.dart`); touches are routed by MainActivity at
+ACTION_DOWN from the overlay rects Dart reports.
 
 The interactive-session emulator uses a moto g05 hardware profile
 (6.67" 720x1604, ~264 dpi, 4 GB RAM, Android 15 / API 35) to match

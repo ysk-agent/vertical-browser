@@ -457,11 +457,11 @@ void main() {
     });
   });
 
-  // Note: WebViewWarmPool itself is not unit-tested here — constructing
-  // a real WebViewController needs WebViewPlatform.instance, which is
-  // unset in unit tests (see the pool's hasSpare seam for a future
-  // fake-platform test). The deferred rebuild is verified by
-  // flutter analyze + the CI build + emulator hot-reload checks.
+  // Note: the WebView itself is natively hosted (MainActivity owns
+  // a single android.webkit.WebView behind the FlutterView), so
+  // there is no Dart-side WebView controller or warm pool to unit
+  // test here. The native side is verified by flutter analyze +
+  // the CI build + the on-device frame-rate checks.
 
   testWidgets('right swipe deletes a tab and adds it to history',
       (WidgetTester tester) async {
@@ -668,8 +668,9 @@ void main() {
       // Left pill, bottom pill and search button are each cached in
       // their own layer, so the raster thread reuses them instead of
       // re-rasterizing them every frame while the WebView scrolls.
-      // (The WebView's own RepaintBoundary is absent here because
-      // the test pumps with enableWebView: false.)
+      // (There is no WebViewWidget in this tree any more: the
+      // WebView is natively hosted behind the FlutterView, and the
+      // test pumps with enableWebView: false.)
       expect(find.byType(RepaintBoundary), findsWidgets);
       expect(
         find.descendant(

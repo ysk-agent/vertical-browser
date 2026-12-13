@@ -1,14 +1,172 @@
 package dev.moriya.verticalbrowser
 
+import android.annotation.SuppressLint
+import android.graphics.Rect
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterActivityLaunchConfigs
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
+/**
+ * Hosts the browser WebView natively, outside Flutter's view tree.
+ *
+ * Measured on moto g05 (2026-12-14): a WebView inside Flutter's tree
+ * (webview_flutter, hybrid composition) scrolled a heavy Google search
+ * page at ~60fps while the same page in a native-only Kotlin app
+ * reached ~74fps and Brave ~74fps — even a minimal Flutter app with
+ * no overlay UI was capped at ~60fps. The Flutter engine's per-frame
+ * work (UI thread layer tree, raster thread, vsync submission) runs
+ * for every platform-view frame and competes with the WebView
+ * renderer for the Helio G81's CPU/GPU. The fix is to take the
+ * WebView out of Flutter's compositor: MainActivity owns a single
+ * `android.webkit.WebView`, added to the decor view behind the
+ * FlutterView, with the FlutterView transparent so the WebView shows
+ * through. The WebView's frames then go straight to SurfaceFlinger
+ * (the Kotlin probe's 74fps path) while Flutter draws only its small
+ * overlay UI — and when that UI is static the engine idles instead
+ * of re-compositing a platform view every frame.
+ *
+ * Two things make this work, and both are load-bearing:
+ * - Transparency: [getBackgroundMode] returns transparent (which
+ *   switches Flutter to a TextureView + translucent surface) and
+ *   `NormalTheme` carries `android:windowIsTranslucent`, so the
+ *   window's surface has an alpha channel and the WebView layer
+ *   below shows through where Flutter draws nothing.
+ * - Touch routing: [FlutterView.onTouchEvent] consumes every touch
+ *   and forwards it to the engine, so a native view behind it would
+ *   never see a gesture. [dispatchTouchEvent] therefore routes each
+ *   gesture at ACTION_DOWN: touches inside a Flutter overlay rect
+ *   (reported by Dart) or while a Flutter modal/popup owns the
+ *   screen go to Flutter, everything else is dispatched straight to
+ *   the WebView. The target is fixed for the whole gesture.
+ */
 class MainActivity : FlutterActivity() {
+    companion object {
+        private const val TAG = "VB_NATIVE_WEBVIEW"
+        private const val CHANNEL_NATIVE_WEBVIEW =
+            "dev.moriya.verticalbrowser/native_webview"
+    }
+
+    /// The single natively-hosted WebView, created once at startup
+    /// (warm) and reused across tabs and subpages. Dart drives it
+    /// through [CHANNEL_NATIVE_WEBVIEW]; only the active tab's URL is
+    /// ever loaded into it.
+    private var nativeWebView: WebView? = null
+
+    private var nativeWebViewChannel: MethodChannel? = null
+
+    /// Screen rects (FlutterView coordinates) of the small overlay
+    /// widgets that must receive touches (left pill, bottom pill,
+    /// search button). Reported by Dart after layout; empty until the
+    /// first report arrives, in which case every touch goes to the
+    /// WebView (correct for the content area).
+    private var flutterTouchRects: List<Rect> = emptyList()
+
+    /// True while a Flutter modal, popup, or the sidebar owns the
+    /// screen (sidebar open, voice modal, search/project sheet,
+    /// pill drawer or bottom-pill chips open). While set, every
+    /// touch goes to Flutter.
+    private var flutterHandlesAllTouches = false
+
+    private enum class TouchTarget { FLUTTER, WEBVIEW }
+
+    /// Target of the gesture currently in progress, fixed at
+    /// ACTION_DOWN so a gesture never switches target mid-stream.
+    private var activeTouchTarget: TouchTarget? = null
+
+    /// Transparent Flutter background: the FlutterView renders into
+    /// a translucent TextureView so the native WebView behind it
+    /// shows through where Flutter draws nothing. The window
+    /// background is also made transparent by the embedding (see
+    /// `configureWindowForTransparency`); `NormalTheme` must carry
+    /// `android:windowIsTranslucent` for this to work.
+    override fun getBackgroundMode(): FlutterActivityLaunchConfigs.BackgroundMode {
+        return FlutterActivityLaunchConfigs.BackgroundMode.transparent
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Attach after the current traversal, when the FlutterView
+        // is already in the content view. Idempotent.
+        window.decorView.post { attachNativeWebView() }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // Pause the WebView's rendering and JS timers while the app
+        // is backgrounded so it does not keep working (or playing
+        // media) behind other apps.
+        nativeWebView?.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        nativeWebView?.onResume()
+        attachNativeWebView()
+    }
+
+    override fun onDestroy() {
+        destroyNativeWebView()
+        super.onDestroy()
+    }
+
+    /**
+     * Routes every touch gesture. FlutterView consumes all touches
+     * it receives, so without this the native WebView behind it
+     * would never see a scroll or a link tap. The target is decided
+     * once, at ACTION_DOWN, from Dart's reported overlay rects, and
+     * kept for the whole gesture.
+     */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val webView = nativeWebView
+        if (webView == null || webView.visibility != View.VISIBLE) {
+            return super.dispatchTouchEvent(ev)
+        }
+        val action = ev.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            val index = ev.actionIndex
+            activeTouchTarget =
+                if (shouldRouteToFlutter(ev.getX(index), ev.getY(index))) {
+                    TouchTarget.FLUTTER
+                } else {
+                    TouchTarget.WEBVIEW
+                }
+        }
+        val handled = if (activeTouchTarget == TouchTarget.WEBVIEW) {
+            webView.dispatchTouchEvent(ev)
+            true
+        } else {
+            super.dispatchTouchEvent(ev)
+        }
+        if (action == MotionEvent.ACTION_UP ||
+            action == MotionEvent.ACTION_CANCEL
+        ) {
+            activeTouchTarget = null
+        }
+        return handled
+    }
+
+    private fun shouldRouteToFlutter(x: Float, y: Float): Boolean {
+        if (flutterHandlesAllTouches) return true
+        val xi = x.toInt()
+        val yi = y.toInt()
+        for (rect in flutterTouchRects) {
+            if (rect.contains(xi, yi)) return true
+        }
+        return false
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val mainHandler = Handler(Looper.getMainLooper())
@@ -70,57 +228,186 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
-        MethodChannel(
+        createNativeWebView()
+        val channel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
-            "dev.moriya.verticalbrowser/webview",
-        ).setMethodCallHandler { call, result ->
+            CHANNEL_NATIVE_WEBVIEW,
+        )
+        nativeWebViewChannel = channel
+        channel.setMethodCallHandler { call, result ->
             when (call.method) {
-                "setRendererPriority" -> {
-                    // Must run on the main thread: it walks the view
-                    // hierarchy. The MethodChannel handler already
-                    // runs there, so no dispatch is needed.
-                    val count = boostWebViewRendererPriority()
-                    result.success(count)
+                "loadUrl" -> {
+                    val url = call.argument<String>("url")
+                    if (url == null) {
+                        result.error("NO_URL", "url is required", null)
+                    } else {
+                        nativeWebView?.loadUrl(url)
+                        result.success(true)
+                    }
+                }
+                "goBack" -> {
+                    val webView = nativeWebView
+                    if (webView != null && webView.canGoBack()) {
+                        webView.goBack()
+                        result.success(true)
+                    } else {
+                        result.success(false)
+                    }
+                }
+                "canGoBack" -> {
+                    result.success(nativeWebView?.canGoBack() ?: false)
+                }
+                "goForward" -> {
+                    val webView = nativeWebView
+                    if (webView != null && webView.canGoForward()) {
+                        webView.goForward()
+                        result.success(true)
+                    } else {
+                        result.success(false)
+                    }
+                }
+                "reload" -> {
+                    nativeWebView?.reload()
+                    result.success(null)
+                }
+                "evaluateJavascript" -> {
+                    val script = call.argument<String>("script")
+                    val webView = nativeWebView
+                    if (script == null) {
+                        result.error("NO_SCRIPT", "script is required", null)
+                    } else if (webView == null) {
+                        result.error("NO_WEBVIEW", "WebView is not ready", null)
+                    } else {
+                        // The callback runs on the main thread; the
+                        // result is the JSON-encoded script value
+                        // (a string comes back quoted, null stays
+                        // null) — the Dart side strips the quotes.
+                        webView.evaluateJavascript(script) { value ->
+                            result.success(value)
+                        }
+                    }
+                }
+                "setVisible" -> {
+                    val visible = call.argument<Boolean>("visible") ?: true
+                    nativeWebView?.visibility =
+                        if (visible) View.VISIBLE else View.GONE
+                    result.success(null)
+                }
+                "setTouchRegions" -> {
+                    flutterHandlesAllTouches =
+                        call.argument<Boolean>("flutterHandlesAll") ?: false
+                    val rawRects = call.argument<List<*>>("rects")
+                    flutterTouchRects = rawRects?.mapNotNull { item ->
+                        val nums = item as? List<*> ?: return@mapNotNull null
+                        if (nums.size < 4) return@mapNotNull null
+                        val left = (nums[0] as? Number)?.toInt() ?: return@mapNotNull null
+                        val top = (nums[1] as? Number)?.toInt() ?: return@mapNotNull null
+                        val right = (nums[2] as? Number)?.toInt() ?: return@mapNotNull null
+                        val bottom = (nums[3] as? Number)?.toInt() ?: return@mapNotNull null
+                        Rect(left, top, right, bottom)
+                    } ?: emptyList()
+                    Log.d(TAG, "touch regions: all=$flutterHandlesAllTouches " +
+                        "rects=${flutterTouchRects.size}")
+                    result.success(null)
+                }
+                "destroy" -> {
+                    destroyNativeWebView()
+                    result.success(null)
                 }
                 else -> result.notImplemented()
             }
         }
     }
 
-    /// Raises the WebView renderer process priority so the page keeps
-    /// rendering at the display refresh rate when the phone is busy.
-    ///
-    /// Measured on moto g05 (2026-12-14): the WebView's SurfaceView
-    /// layer presented at ~41fps with 13-37ms jitter during a scroll
-    /// while the display runs at 90Hz and Flutter's UI thread was
-    /// fine (0% janky) — the renderer was starved for CPU by
-    /// competing processes. `RENDERER_PRIORITY_BOUND` keeps the
-    /// renderer bound to the app's priority; `waivedWhenNotVisible`
-    /// lowers it again when the WebView is not visible (e.g. the
-    /// sidebar is open), so it costs nothing while hidden.
-    ///
-    /// Returns how many WebView instances were found (0 when the
-    /// platform view is not attached yet — the Dart side retries).
-    private fun boostWebViewRendererPriority(): Int {
-        val root = window?.decorView as? ViewGroup ?: return 0
-        var count = 0
-        val queue = ArrayDeque<ViewGroup>()
-        queue.add(root)
-        while (queue.isNotEmpty()) {
-            val group = queue.removeFirst()
-            for (i in 0 until group.childCount) {
-                val child = group.getChildAt(i)
-                if (child is WebView) {
-                    child.setRendererPriorityPolicy(
-                        WebView.RENDERER_PRIORITY_BOUND,
-                        true,
-                    )
-                    count++
-                } else if (child is ViewGroup) {
-                    queue.add(child)
-                }
+    /// Creates the single natively-hosted WebView (once; reused if
+    /// the engine is recreated). JavaScript and DOM storage match
+    /// the previous webview_flutter setup; link taps navigate in
+    /// place (shouldOverrideUrlLoading returns false), exactly as
+    /// before. The renderer priority is applied directly at
+    /// creation — no view-hierarchy walk is needed any more.
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createNativeWebView() {
+        if (nativeWebView != null) return
+        val webView = WebView(this)
+        webView.settings.javaScriptEnabled = true
+        webView.settings.domStorageEnabled = true
+        webView.setRendererPriorityPolicy(
+            WebView.RENDERER_PRIORITY_BOUND,
+            true,
+        )
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView,
+                request: WebResourceRequest,
+            ): Boolean {
+                // Links navigate in place, as with webview_flutter.
+                return false
+            }
+
+            override fun onPageStarted(
+                view: WebView,
+                url: String,
+                favicon: android.graphics.Bitmap?,
+            ) {
+                nativeWebViewChannel?.invokeMethod(
+                    "onPageStarted",
+                    mapOf("url" to url),
+                )
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                nativeWebViewChannel?.invokeMethod(
+                    "onPageFinished",
+                    mapOf("url" to url),
+                )
+            }
+
+            override fun doUpdateVisitedHistory(
+                view: WebView,
+                url: String,
+                isReload: Boolean,
+            ) {
+                nativeWebViewChannel?.invokeMethod(
+                    "onUrlChanged",
+                    mapOf("url" to url),
+                )
             }
         }
-        return count
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onReceivedTitle(view: WebView, title: String?) {
+                nativeWebViewChannel?.invokeMethod(
+                    "onTitleChanged",
+                    mapOf("title" to (title ?: "")),
+                )
+            }
+        }
+        nativeWebView = webView
+        Log.d(TAG, "native WebView created")
+    }
+
+    /// Adds the native WebView to the content view at index 0, so it
+    /// sits behind the FlutterView. Idempotent: a second call (e.g.
+    /// from onResume) is a no-op once it has a parent.
+    private fun attachNativeWebView() {
+        val webView = nativeWebView ?: return
+        if (webView.parent != null) return
+        val content = findViewById<ViewGroup>(android.R.id.content) ?: return
+        content.addView(
+            webView,
+            0,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        Log.d(TAG, "native WebView attached behind FlutterView")
+    }
+
+    private fun destroyNativeWebView() {
+        val webView = nativeWebView ?: return
+        nativeWebView = null
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        webView.destroy()
+        Log.d(TAG, "native WebView destroyed")
     }
 }
