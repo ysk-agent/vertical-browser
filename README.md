@@ -59,3 +59,21 @@ keys.
 
 Signing certificate SHA-256:
 `39347ff964095a3e9ec14e02037c85dd4dbe979a1901b4ce5f7b45f09a47684d`
+
+## Release
+
+Releases are created by tagging only — never upload an APK by hand:
+
+```
+git tag v0.1.2
+git push origin v0.1.2
+```
+
+Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds
+the release APK, verifies its SHA-256 and signer fingerprint (failing
+the run on mismatch), and creates the GitHub Release with the asset
+under the fixed name `vertical-browser.apk`. Apps Updater makes one
+row per asset name, so the fixed name is what keeps the app to a
+single row; a versioned asset name (e.g. `vertical-browser-0.1.1.apk`)
+creates a second row. Do not delete old versioned assets until
+installs from them are confirmed complete.
