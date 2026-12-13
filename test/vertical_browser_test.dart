@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vertical_browser/main.dart';
+import 'package:vertical_browser/widgets/sidebar.dart';
 
 void main() {
   setUp(() {
@@ -149,5 +150,41 @@ void main() {
 
     expect(find.text('ウィジェットを選ぶ'), findsOneWidget);
     expect(find.text('エージェント'), findsOneWidget);
+  });
+
+  test('widget area cap: small content keeps its own height', () {
+    expect(
+      cappedWidgetAreaHeight(contentHeight: 108, screenHeight: 800),
+      108,
+    );
+  });
+
+  test('widget area cap: large content is capped at 30% of the screen',
+      () {
+    expect(
+      cappedWidgetAreaHeight(contentHeight: 500, screenHeight: 800),
+      240,
+    );
+    expect(
+      cappedWidgetAreaHeight(contentHeight: 500, screenHeight: 600),
+      180,
+    );
+  });
+
+  testWidgets('widget area stays small with only 4 tabs',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    // Default test surface is 800x600: 30% of the height is 180.
+    // The old Expanded stretched the empty box to ~45% (~270).
+    final size =
+        tester.getSize(find.byKey(const ValueKey('widgetArea')));
+    expect(size.height, lessThanOrEqualTo(180));
+    expect(size.height, greaterThan(0));
+    // The slack below the widget area is plain space, not a box.
+    // (Another Spacer lives in the tab-list header row.)
+    expect(find.byType(Spacer), findsWidgets);
   });
 }

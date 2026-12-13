@@ -23,6 +23,27 @@ const List<double> kRowHeights = [44, 52, 60];
 /// an Expanded; now 短め really shows at most 4 rows.
 const List<int> kMaxTabRows = [4, 7, 12];
 
+/// Widget-area cap: the top widget zone is a flexible area (empty by
+/// default, user-chosen widgets only), but it must never crowd out the
+/// tab list. With 4 tabs the old Expanded stretched the empty box to
+/// ~45% of the sidebar; the box is now capped at 30% of the screen
+/// height and the leftover space stays as plain slack below it (a
+/// Spacer), never inside the box. 30% leaves room for a few widgets
+/// (one widget row is ~52px) while keeping the tab list and the bottom
+/// project bar in their places on a phone screen.
+const double kWidgetAreaMaxFraction = 0.30;
+
+/// Capped widget-area height for a given content height: the content's
+/// own height, but never more than [kWidgetAreaMaxFraction] of the
+/// screen height. Pure, so tests can check the bound directly.
+double cappedWidgetAreaHeight({
+  required double contentHeight,
+  required double screenHeight,
+}) {
+  final cap = screenHeight * kWidgetAreaMaxFraction;
+  return contentHeight < cap ? contentHeight : cap;
+}
+
 /// One dense tab row: favicon + title + domain + state, 52px by default.
 /// [subCount] is the number of subpages beyond the main page; when it
 /// is > 0 a small "サブ N" pill is shown, like the mock.
@@ -258,43 +279,63 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       // Widget area: flexible top zone, user-chosen and
-                      // empty by default (like the mock). It absorbs the
-                      // space the tab list does not use, so the tab list
-                      // never stretches to ~80% of the sidebar.
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Container(
-                            decoration: BoxDecoration(
-                              border:
-                                  Border.all(color: VbColors.border),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            padding: const EdgeInsets.all(8),
-                            child: Column(
-                              crossAxisAlignment:
-                                  CrossAxisAlignment.stretch,
-                              children: [
-                                if (widget.agentJob != null)
-                                  _AgentWidgetRow(job: widget.agentJob!)
-                                else ...[
-                                  _AddWidgetButton(
-                                      onTap: widget.onAddAgentWidget),
-                                  const SizedBox(height: 8),
-                                  const Text(
-                                    '下の ⊞ から選ぶ',
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: VbColors.muted,
-                                    ),
-                                  ),
-                                ],
-                              ],
+                      // empty by default (like the mock). It takes only
+                      // its content height, capped at 30% of the screen
+                      // height — with 4 tabs the old Expanded stretched
+                      // the empty box to ~45% of the sidebar. The slack
+                      // the tab list does not use stays as plain space
+                      // below (the Spacer), never inside the box, so the
+                      // tab list keeps its height and the project bar
+                      // stays at thumb reach. The scroll view keeps a
+                      // long tab list from overflowing when the flexible
+                      // share shrinks to nothing.
+                      Flexible(
+                        fit: FlexFit.loose,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight:
+                                MediaQuery.of(context).size.height *
+                                    kWidgetAreaMaxFraction,
+                          ),
+                          child: SingleChildScrollView(
+                            child: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Container(
+                                key: const ValueKey('widgetArea'),
+                                decoration: BoxDecoration(
+                                  border: Border.all(
+                                      color: VbColors.border),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                padding: const EdgeInsets.all(8),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    if (widget.agentJob != null)
+                                      _AgentWidgetRow(job: widget.agentJob!)
+                                    else ...[
+                                      _AddWidgetButton(
+                                          onTap: widget.onAddAgentWidget),
+                                      const SizedBox(height: 8),
+                                      const Text(
+                                        '下の ⊞ から選ぶ',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: VbColors.muted,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
+                      // Slack: plain empty space, not a stretched box.
+                      const Spacer(),
                       // Tab list header + settings button.
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -784,8 +825,8 @@ class _AddWidgetButton extends StatelessWidget {
 }
 
 /// Settings sheet: tab-list vertical length and row height.
-/// Longer list shows more tab rows (the widget area above flexes to
-/// fill the rest); shorter list caps the rows.
+/// Longer list shows more tab rows; the slack below the widget area
+/// flexes to fill the rest.
 Future<void> showTabSettingsSheet(
   BuildContext context, {
   required int listLength,
