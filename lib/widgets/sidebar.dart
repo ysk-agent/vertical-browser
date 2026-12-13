@@ -363,11 +363,15 @@ class _SwipeToDeleteTabRowState extends State<SwipeToDeleteTabRow>
 }
 
 /// The sidebar overlay: opened only by tapping the floating pill.
-/// Top is a flexible user-chosen widget area (empty by default); the
-/// tab list is a dense vertical list whose height is capped by the
-/// list-length setting; the bottom has the project bar at thumb reach
-/// and the fixed 3 slots (本体 / 子 / 履歴) plus the widget-picker
-/// grid button. Closes by left swipe, scrim tap, or ×. Tab rows can
+/// Top is a minimal user-chosen widget area (empty by default: just
+/// the 52px add button; it grows only as widgets stack, capped at
+/// the settings screen's fraction of the screen height); the tab
+/// list is a dense vertical list whose height is capped by the
+/// list-length setting, and the slack the list does not use sits
+/// below the last tab row, not between the widget area and the
+/// list; the bottom has the project bar at thumb reach and the
+/// fixed 3 slots (本体 / 子 / 履歴) plus the widget-picker grid
+/// button. Closes by left swipe, scrim tap, or ×. Tab rows can
 /// be swiped right to delete them; a deleted tab lands in the history
 /// slot, where tapping its row restores it.
 class SidebarOverlay extends StatefulWidget {
@@ -517,18 +521,25 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // Widget area: flexible top zone, user-chosen and
-                      // empty by default (like the mock). It takes only
-                      // its content height, capped at the settings
-                      // screen's fraction of the screen height, and
-                      // can be hidden entirely from the settings
+                      // Widget area: minimal when empty. The old
+                      // bordered box plus the "下の ⊞ から選ぶ" hint
+                      // made an empty frame ~14% of the screen tall,
+                      // and the Spacer below it left a ~29% blank band
+                      // between the widget area and the tab list — a
+                      // hole in the middle of the sidebar. Now the
+                      // area is just its content: the 52px add button
+                      // when empty, the 52px agent row when a widget
+                      // is added. It grows only as widgets stack,
+                      // still capped at the settings screen's fraction
+                      // of the screen height. The hint text was
+                      // redundant: the grid button at the bottom
+                      // already opens the widget picker. The area can
+                      // still be hidden entirely from the settings
                       // screen. The slack the tab list does not use
-                      // stays as plain space below (the Spacer), never
-                      // inside the box, so the tab list keeps its
-                      // height and the project bar stays at thumb
-                      // reach. The scroll view keeps a long tab list
-                      // from overflowing when the flexible share
-                      // shrinks to nothing.
+                      // now sits below the list (the Spacer after it),
+                      // never between the widget area and the tabs, so
+                      // the widget area, tab header, and tab rows form
+                      // one contiguous block at the top, like the mock.
                       if (widget.settings.widgetAreaVisible)
                         Flexible(
                           fit: FlexFit.loose,
@@ -538,45 +549,18 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                                   MediaQuery.of(context).size.height *
                                       widget.settings.widgetAreaMax,
                             ),
-                          child: SingleChildScrollView(
-                            child: Padding(
-                              padding: const EdgeInsets.all(12),
-                              child: Container(
+                            child: SingleChildScrollView(
+                              child: Padding(
                                 key: const ValueKey('widgetArea'),
-                                decoration: BoxDecoration(
-                                  border: Border.all(
-                                      color: VbColors.border),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                padding: const EdgeInsets.all(8),
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    if (widget.agentJob != null)
-                                      _AgentWidgetRow(job: widget.agentJob!)
-                                    else ...[
-                                      _AddWidgetButton(
-                                          onTap: widget.onAddAgentWidget),
-                                      const SizedBox(height: 8),
-                                      const Text(
-                                        '下の ⊞ から選ぶ',
-                                        textAlign: TextAlign.center,
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: VbColors.muted,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
+                                padding: const EdgeInsets.all(12),
+                                child: widget.agentJob != null
+                                    ? _AgentWidgetRow(job: widget.agentJob!)
+                                    : _AddWidgetButton(
+                                        onTap: widget.onAddAgentWidget),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                      // Slack: plain empty space, not a stretched box.
-                      const Spacer(),
                       // Tab list header + settings button.
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -758,6 +742,16 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                                     ],
                                   ),
                       ),
+                      // Slack: the space the tab list does not use. It
+                      // sits below the last tab row, inside the list
+                      // region, where empty list space is expected —
+                      // never between the widget area and the tab list,
+                      // where it read as a hole in the middle of the
+                      // sidebar. The tab list itself keeps its content
+                      // height (rows never stretch; the 4/7/12 cap
+                      // still applies), so the blank is list padding,
+                      // not stretched rows.
+                      const Spacer(),
                       // Project bar at thumb reach, just above the
                       // bottom slots: the mock's project bar moved down,
                       // because the top chips were unreachable with one

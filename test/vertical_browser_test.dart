@@ -190,15 +190,71 @@ void main() {
     await tester.tap(find.byIcon(Icons.chevron_right).first);
     await tester.pumpAndSettle();
 
-    // Default test surface is 800x600: 30% of the height is 180.
-    // The old Expanded stretched the empty box to ~45% (~270).
+    // Empty, the area is just the 52px add button plus 12px padding
+    // on each side: 76. The old bordered box plus the hint text was
+    // ~14% of the screen, and the Spacer below it left a ~29% blank
+    // band between the widget area and the tab list.
     final size =
         tester.getSize(find.byKey(const ValueKey('widgetArea')));
-    expect(size.height, lessThanOrEqualTo(180));
+    expect(size.height, lessThanOrEqualTo(80));
     expect(size.height, greaterThan(0));
-    // The slack below the widget area is plain space, not a box.
+    // The slack is below the tab list now, not above it.
     // (Another Spacer lives in the tab-list header row.)
     expect(find.byType(Spacer), findsWidgets);
+  });
+
+  testWidgets('no blank band between the widget area and the tab list',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    // Default test surface is 800x600 with 4 tabs: the widget area,
+    // tab header, and tab rows must form one contiguous block.
+    // Before the fix the Spacer between them left a ~29% (~174px)
+    // blank band here.
+    final areaBottom = tester
+        .getBottomLeft(find.byKey(const ValueKey('widgetArea')))
+        .dy;
+    final headerTop =
+        tester.getTopLeft(find.byIcon(Icons.settings)).dy;
+    expect(headerTop - areaBottom, lessThan(10));
+
+    // The slack lives below the last tab row, above the project bar:
+    // empty list space, not a hole in the middle of the sidebar.
+    final lastRowBottom = tester
+        .getBottomLeft(find.descendant(
+          of: find.byType(SidebarOverlay),
+          matching: find.text('Muse'),
+        ))
+        .dy;
+    final projectBarTop = tester.getTopLeft(find.text('参照 2')).dy;
+    expect(projectBarTop - lastRowBottom, greaterThan(20));
+  });
+
+  testWidgets('widget area keeps its content height when a widget is added',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    final emptySize =
+        tester.getSize(find.byKey(const ValueKey('widgetArea')));
+    expect(emptySize.height, lessThanOrEqualTo(80));
+
+    await tester.tap(find.text('ウィジェットを追加'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // The add button is replaced by the 52px agent row; the area
+    // stays content height (76) instead of stretching to fill the
+    // sidebar, and it grows only as widgets stack (capped at 30%).
+    expect(find.text('エージェント ・ 要約中…'), findsOneWidget);
+    expect(find.text('ウィジェットを追加'), findsNothing);
+    final filledSize =
+        tester.getSize(find.byKey(const ValueKey('widgetArea')));
+    expect(filledSize.height, lessThanOrEqualTo(80));
+    expect(filledSize.height, greaterThan(0));
   });
 
   testWidgets('settings screen title slider changes the preview size',
