@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../models.dart';
@@ -143,6 +145,15 @@ const List<DrawerCommand> kDrawerCommands = [
 /// expands an arc drawer around the pill; sliding the finger and
 /// releasing sends that shortcut to the extension (v0: stub that
 /// reports the send). Dragging the pill moves it.
+///
+/// Pointer handling is done with a raw [Listener] on purpose: the
+/// previous version put onTap + onLongPress + onVerticalDragUpdate in
+/// one GestureDetector, and on a real device the long-press recognizer
+/// won the gesture arena whenever the finger paused even briefly
+/// before moving, so the pill would not move at all. Here the states
+/// are explicit — pending, dragging, drawer — and a drag that starts
+/// before the 420ms long-press timer fires cancels the timer, so a
+/// drag always moves the pill.
 class LeftPill extends StatefulWidget {
   const LeftPill({
     super.key,
@@ -161,10 +172,19 @@ class LeftPill extends StatefulWidget {
   State<LeftPill> createState() => _LeftPillState();
 }
 
+enum _PillMode { pending, dragging, drawer }
+
 class _LeftPillState extends State<LeftPill> {
   bool _drawerOpen = false;
   int _hoverIndex = -1;
-  double _dragDy = 0;
+
+  // Raw-pointer drag/long-press state.
+  _PillMode _mode = _PillMode.pending;
+  Offset _downPos = Offset.zero;
+  DateTime _downTime = DateTime.now();
+  double _dragTop = 0;
+  double _screenHeight = 800;
+  Timer? _longPressTimer;
 
   // Arc offsets (right of the pill) for the drawer items.
   static const List<Offset> _arc = [
@@ -175,19 +195,133 @@ class _LeftPillState extends State<LeftPill> {
     Offset(28, 96),
   ];
 
+  static const double _kDragSlop = 10;
+  static const Duration _kLongPressDelay = Duration(milliseconds: 420);
+
+  @override
+  void dispose() {
+    _longPressTimer?.cancel();
+    super.dispose();
+  }
+
   void _send(int i) {
     widget.onSendShortcut(kDrawerCommands[i].shortcut);
     setState(() {
       _drawerOpen = false;
       _hoverIndex = -1;
+      _mode = _PillMode.pending;
     });
+  }
+
+  double _clampTop(double top) => top.clamp(70, _screenHeight - 70);
+
+  void _onPointerDown(PointerDownEvent e) {
+    _longPressTimer?.cancel();
+    _mode = _PillMode.pending;
+    _downPos = e.position;
+    _downTime = DateTime.now();
+    _dragTop = widget.top;
+    _longPressTimer = Timer(_kLongPressDelay, () {
+      if (!mounted || _mode != _PillMode.pending) return;
+      setState(() {
+        _mode = _PillMode.drawer;
+        _drawerOpen = true;
+      });
+    });
+  }
+
+  void _onPointerMove(PointerMoveEvent e) {
+    if (_mode == _PillMode.drawer) {
+      // Slide-and-release over the arc: nearest item to the finger.
+      var best = -1;
+      var bestDist = 48.0;
+      final local = e.localPosition;
+      for (var i = 0; i < _arc.length; i++) {
+        final dx = local.dx - _arc[i].dx - 20;
+        final dy = local.dy - _arc[i].dy - 8;
+        final dist = dx * dx + dy * dy;
+        if (dist < bestDist * bestDist) {
+          bestDist = dist;
+          best = i;
+        }
+      }
+      if (best != _hoverIndex) setState(() => _hoverIndex = best);
+      return;
+    }
+    if (_mode == _PillMode.pending) {
+      final dy = e.position.dy - _downPos.dy;
+      if (dy.abs() > _kDragSlop) {
+        // Drag wins: cancel the pending long-press so the pill
+        // always moves, even if the finger paused first.
+        _longPressTimer?.cancel();
+        setState(() {
+          _mode = _PillMode.dragging;
+          _dragTop = _clampTop(widget.top + dy);
+        });
+      }
+      return;
+    }
+    if (_mode == _PillMode.dragging) {
+      setState(() {
+        _dragTop = _clampTop(widget.top + (e.position.dy - _downPos.dy));
+      });
+    }
+  }
+
+  void _onPointerUp(PointerUpEvent e) {
+    _longPressTimer?.cancel();
+    if (_mode == _PillMode.drawer) {
+      if (_hoverIndex >= 0) {
+        _send(_hoverIndex);
+      } else {
+        setState(() {
+          _drawerOpen = false;
+          _hoverIndex = -1;
+          _mode = _PillMode.pending;
+        });
+      }
+      return;
+    }
+    if (_mode == _PillMode.dragging) {
+      final top = _dragTop;
+      setState(() => _mode = _PillMode.pending);
+      widget.onMoved(top);
+      return;
+    }
+    // Pending + released quickly without moving: a tap.
+    setState(() => _mode = _PillMode.pending);
+    if (DateTime.now().difference(_downTime) <
+        const Duration(milliseconds: 500)) {
+      widget.onOpenSidebar();
+    }
+  }
+
+  void _onPointerCancel(PointerCancelEvent e) {
+    _longPressTimer?.cancel();
+    if (_mode == _PillMode.drawer) {
+      setState(() {
+        _drawerOpen = false;
+        _hoverIndex = -1;
+        _mode = _PillMode.pending;
+      });
+    } else if (_mode == _PillMode.dragging) {
+      final top = _dragTop;
+      setState(() => _mode = _PillMode.pending);
+      widget.onMoved(top);
+    } else {
+      setState(() => _mode = _PillMode.pending);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    _screenHeight = MediaQuery.of(context).size.height;
+    final top = _mode == _PillMode.dragging
+        ? _dragTop
+        : _clampTop(widget.top);
     return Positioned(
       left: 0,
-      top: widget.top + _dragDy,
+      top: top,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
@@ -227,56 +361,36 @@ class _LeftPillState extends State<LeftPill> {
                 ),
               );
             }),
-          GestureDetector(
-            onTap: widget.onOpenSidebar,
-            onLongPressStart: (_) =>
-                setState(() => _drawerOpen = true),
-            onLongPressMoveUpdate: (details) {
-              // Nearest arc item to the finger.
-              var best = -1;
-              var bestDist = 48.0;
-              for (var i = 0; i < _arc.length; i++) {
-                final dx = details.localPosition.dx - _arc[i].dx - 20;
-                final dy = details.localPosition.dy - _arc[i].dy - 8;
-                final dist = dx * dx + dy * dy;
-                if (dist < bestDist * bestDist) {
-                  bestDist = dist;
-                  best = i;
-                }
-              }
-              setState(() => _hoverIndex = best);
-            },
-            onLongPressEnd: (_) {
-              if (_hoverIndex >= 0) {
-                _send(_hoverIndex);
-              } else {
-                setState(() => _drawerOpen = false);
-              }
-            },
-            onVerticalDragUpdate: (details) {
-              setState(() => _dragDy += details.delta.dy);
-            },
-            onVerticalDragEnd: (_) {
-              widget.onMoved(widget.top + _dragDy);
-              setState(() => _dragDy = 0);
-            },
+          Listener(
+            onPointerDown: _onPointerDown,
+            onPointerMove: _onPointerMove,
+            onPointerUp: _onPointerUp,
+            onPointerCancel: _onPointerCancel,
+            // Wider transparent hit area than the visible pill so
+            // the 28px edge is easy to grab with a thumb.
             child: Container(
-              width: 28,
+              width: 40,
               height: 64,
-              decoration: const BoxDecoration(
-                color: VbColors.surface,
-                borderRadius: BorderRadius.only(
-                  topRight: Radius.circular(14),
-                  bottomRight: Radius.circular(14),
+              color: Colors.transparent,
+              alignment: Alignment.centerLeft,
+              child: Container(
+                width: 28,
+                height: 64,
+                decoration: const BoxDecoration(
+                  color: VbColors.surface,
+                  borderRadius: BorderRadius.only(
+                    topRight: Radius.circular(14),
+                    bottomRight: Radius.circular(14),
+                  ),
+                  border: Border(
+                    top: BorderSide(color: VbColors.border),
+                    right: BorderSide(color: VbColors.border),
+                    bottom: BorderSide(color: VbColors.border),
+                  ),
                 ),
-                border: Border(
-                  top: BorderSide(color: VbColors.border),
-                  right: BorderSide(color: VbColors.border),
-                  bottom: BorderSide(color: VbColors.border),
-                ),
+                child: const Icon(Icons.chevron_right,
+                    size: 18, color: VbColors.muted),
               ),
-              child: const Icon(Icons.chevron_right,
-                  size: 18, color: VbColors.muted),
             ),
           ),
         ],

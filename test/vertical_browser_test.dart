@@ -84,4 +84,70 @@ void main() {
     // The active tab has 3 subpages (main + 2).
     expect(find.text('Zen Browser'), findsWidgets);
   });
+
+  testWidgets('sidebar bottom project bar shows reference/goal counts',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    // Seed project 'browser': 2 references, 2 goals.
+    expect(find.text('縦型ブラウザ'), findsOneWidget);
+    expect(find.text('参照 2'), findsOneWidget);
+    expect(find.text('ゴール 2'), findsOneWidget);
+    // Grid button for the widget picker sits next to the slots.
+    expect(find.byIcon(Icons.grid_view), findsOneWidget);
+  });
+
+  testWidgets('tab row shows the subpage count pill',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    // Zen tab has 3 subpages -> "サブ 2".
+    expect(find.text('サブ 2'), findsOneWidget);
+  });
+
+  testWidgets('short list setting caps the shown count at about 4',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.settings));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('短め'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('表示件数の目安: 約4件'), findsOneWidget);
+  });
+
+  testWidgets('project bar name opens the project picker',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('縦型ブラウザ'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('プロジェクト'), findsOneWidget);
+    expect(find.text('仕事'), findsOneWidget);
+    expect(find.text('個人'), findsOneWidget);
+  });
+
+  testWidgets('grid button opens the widget picker',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.grid_view));
+    await tester.pumpAndSettle();
+
+    expect(find.text('ウィジェットを選ぶ'), findsOneWidget);
+    expect(find.text('エージェント'), findsOneWidget);
+  });
 }

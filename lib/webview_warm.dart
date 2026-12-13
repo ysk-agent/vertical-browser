@@ -8,6 +8,9 @@ import 'package:webview_flutter/webview_flutter.dart';
 /// background, so opening a tab never starts from a cold engine.
 /// Warm-up is best-effort: if the platform is unavailable, a cold
 /// controller is created on demand instead.
+///
+/// The pool holds at most one spare warm controller: take() replaces
+/// the taken one, never accumulates one per tab.
 class WebViewWarmPool {
   WebViewController? _warm;
   bool _warming = false;

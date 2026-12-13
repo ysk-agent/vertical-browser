@@ -16,9 +16,16 @@ class VbColors {
 }
 
 const List<double> kRowHeights = [44, 52, 60];
-const List<double> kWidgetAreaHeights = [180, 120, 64];
+
+/// Max visible tab rows per list-length setting (短め / 標準 / 長め).
+/// The setting caps the tab list itself: the lower limit used to be
+/// ~7 rows and the list still filled the whole sidebar because it was
+/// an Expanded; now 短め really shows at most 4 rows.
+const List<int> kMaxTabRows = [4, 7, 12];
 
 /// One dense tab row: favicon + title + domain + state, 52px by default.
+/// [subCount] is the number of subpages beyond the main page; when it
+/// is > 0 a small "サブ N" pill is shown, like the mock.
 class TabRow extends StatelessWidget {
   const TabRow({
     super.key,
@@ -27,6 +34,7 @@ class TabRow extends StatelessWidget {
     required this.stateLabel,
     required this.height,
     this.active = false,
+    this.subCount = 0,
     this.onTap,
   });
 
@@ -35,6 +43,7 @@ class TabRow extends StatelessWidget {
   final String stateLabel;
   final double height;
   final bool active;
+  final int subCount;
   final VoidCallback? onTap;
 
   @override
@@ -92,6 +101,23 @@ class TabRow extends StatelessWidget {
                 ],
               ),
             ),
+            if (subCount > 0)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: VbColors.surfaceMuted,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: VbColors.border),
+                ),
+                child: Text(
+                  'サブ $subCount',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: VbColors.text,
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -100,9 +126,11 @@ class TabRow extends StatelessWidget {
 }
 
 /// The sidebar overlay: opened only by tapping the floating pill.
-/// Top 30% is a user-chosen widget area (empty by default); the tab
-/// list is a dense vertical list; the bottom has the fixed 3 slots
-/// (本体 / 子 / 履歴). Closes by left swipe, scrim tap, or ×.
+/// Top is a flexible user-chosen widget area (empty by default); the
+/// tab list is a dense vertical list whose height is capped by the
+/// list-length setting; the bottom has the project bar at thumb reach
+/// and the fixed 3 slots (本体 / 子 / 履歴) plus the widget-picker
+/// grid button. Closes by left swipe, scrim tap, or ×.
 class SidebarOverlay extends StatefulWidget {
   const SidebarOverlay({
     super.key,
@@ -173,11 +201,38 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
     }
   }
 
+  /// Height of the tab list: content height capped by the list-length
+  /// setting, so the setting really changes how many rows show
+  /// (short: at most 4 rows, standard: 7, long: 12).
+  double _tabListHeight(
+      double rowHeight, List<BrowserTab> pinned, List<BrowserTab> today) {
+    final int rows;
+    final int headers;
+    if (_slotIndex == 0) {
+      rows = widget.tabs.length;
+      headers = (pinned.isNotEmpty ? 1 : 0) + 1;
+    } else if (_slotIndex == 1) {
+      rows = _activeTab.subpages.length;
+      headers = 0;
+    } else {
+      rows = widget.history.length;
+      headers = 0;
+    }
+    final content = rows * rowHeight + headers * 28;
+    final maxH =
+        kMaxTabRows[widget.listLength] * rowHeight + headers * 28;
+    final h = content < maxH ? content : maxH;
+    return h < rowHeight ? rowHeight : h;
+  }
+
   @override
   Widget build(BuildContext context) {
     final rowHeight = kRowHeights[widget.rowHeight];
     final pinned = widget.tabs.where((t) => t.pinned).toList();
     final today = widget.tabs.where((t) => !t.pinned).toList();
+    final activeProject = widget.projects.firstWhere(
+        (p) => p.id == widget.activeProjectId,
+        orElse: () => widget.projects.first);
 
     return Stack(
       children: [
@@ -202,61 +257,42 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // Widget area (top ~30%, user-chosen, empty by default).
-                      SizedBox(
-                        height: kWidgetAreaHeights[widget.listLength],
+                      // Widget area: flexible top zone, user-chosen and
+                      // empty by default (like the mock). It absorbs the
+                      // space the tab list does not use, so the tab list
+                      // never stretches to ~80% of the sidebar.
+                      Expanded(
                         child: Padding(
                           padding: const EdgeInsets.all(12),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              if (widget.agentJob != null)
-                                _AgentWidgetRow(job: widget.agentJob!)
-                              else
-                                _AddWidgetButton(onTap: widget.onAddAgentWidget),
-                            ],
-                          ),
-                        ),
-                      ),
-                      // Project chips.
-                      SizedBox(
-                        height: 40,
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: ListView(
-                                scrollDirection: Axis.horizontal,
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 12),
-                                children: widget.projects.map((p) {
-                                  final active =
-                                      p.id == widget.activeProjectId;
-                                  return Padding(
-                                    padding: const EdgeInsets.only(right: 8),
-                                    child: ChoiceChip(
-                                      label: Text(p.name),
-                                      selected: active,
-                                      onSelected: (_) =>
-                                          widget.onSelectProject(p.id),
-                                      selectedColor: VbColors.silver,
-                                      backgroundColor: VbColors.surface,
-                                      labelStyle: const TextStyle(
-                                        color: VbColors.text,
-                                        fontSize: 13,
-                                      ),
-                                      side: const BorderSide(
-                                          color: VbColors.border),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              border:
+                                  Border.all(color: VbColors.border),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            padding: const EdgeInsets.all(8),
+                            child: Column(
+                              crossAxisAlignment:
+                                  CrossAxisAlignment.stretch,
+                              children: [
+                                if (widget.agentJob != null)
+                                  _AgentWidgetRow(job: widget.agentJob!)
+                                else ...[
+                                  _AddWidgetButton(
+                                      onTap: widget.onAddAgentWidget),
+                                  const SizedBox(height: 8),
+                                  const Text(
+                                    '下の ⊞ から選ぶ',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: VbColors.muted,
                                     ),
-                                  );
-                                }).toList(),
-                              ),
+                                  ),
+                                ],
+                              ],
                             ),
-                            IconButton(
-                              icon: const Icon(Icons.info_outline, size: 20),
-                              tooltip: 'プロジェクトの詳細',
-                              onPressed: widget.onOpenProjectSheet,
-                            ),
-                          ],
+                          ),
                         ),
                       ),
                       // Tab list header + settings button.
@@ -293,8 +329,11 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                           ],
                         ),
                       ),
-                      // Tab list.
-                      Expanded(
+                      // Tab list: height is content height capped by
+                      // the list-length setting, never an Expanded that
+                      // fills the whole sidebar with empty space.
+                      SizedBox(
+                        height: _tabListHeight(rowHeight, pinned, today),
                         child: _slotIndex == 0
                             ? ListView(
                                 children: [
@@ -307,6 +346,9 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                                       stateLabel: _stateLabel(t.state),
                                       height: rowHeight,
                                       active: t.id == widget.activeTabId,
+                                      subCount: t.subpages.length > 1
+                                          ? t.subpages.length - 1
+                                          : 0,
                                       onTap: () => widget.onSelectTab(t.id),
                                     ),
                                   const _SectionHeader(label: '今日'),
@@ -317,6 +359,9 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                                       stateLabel: _stateLabel(t.state),
                                       height: rowHeight,
                                       active: t.id == widget.activeTabId,
+                                      subCount: t.subpages.length > 1
+                                          ? t.subpages.length - 1
+                                          : 0,
                                       onTap: () => widget.onSelectTab(t.id),
                                     ),
                                 ],
@@ -354,7 +399,25 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                                     ],
                                   ),
                       ),
-                      // Bottom fixed 3 slots: 本体 / 子 / 履歴.
+                      // Project bar at thumb reach, just above the
+                      // bottom slots: the mock's project bar moved down,
+                      // because the top chips were unreachable with one
+                      // hand. Tap the name to switch project; the
+                      // 参照/ゴール chips open the detail sheet.
+                      // Workspace stays behind the UI (path only, in
+                      // the sheet) and never appears here.
+                      _ProjectBar(
+                        project: activeProject,
+                        onPickProject: () => showProjectPickerSheet(
+                          context,
+                          projects: widget.projects,
+                          activeProjectId: widget.activeProjectId,
+                          onSelectProject: widget.onSelectProject,
+                        ),
+                        onOpenProjectSheet: widget.onOpenProjectSheet,
+                      ),
+                      // Bottom fixed 3 slots: 本体 / 子 / 履歴, plus the
+                      // grid button that opens the widget picker.
                       Container(
                         decoration: const BoxDecoration(
                           color: VbColors.surface,
@@ -364,34 +427,46 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 10),
                         child: Row(
-                          children: ['本体', '子', '履歴']
-                              .asMap()
-                              .entries
-                              .map((e) {
-                            final active = e.key == _slotIndex;
-                            return Expanded(
-                              child: Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 4),
-                                child: FilledButton(
-                                  onPressed: () => setState(
-                                      () => _slotIndex = e.key),
-                                  style: FilledButton.styleFrom(
-                                    backgroundColor: active
-                                        ? VbColors.text
-                                        : VbColors.surfaceMuted,
-                                    foregroundColor: active
-                                        ? VbColors.surface
-                                        : VbColors.text,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(10),
+                          children: [
+                            ...['本体', '子', '履歴']
+                                .asMap()
+                                .entries
+                                .map((e) {
+                              final active = e.key == _slotIndex;
+                              return Expanded(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 4),
+                                  child: FilledButton(
+                                    onPressed: () => setState(
+                                        () => _slotIndex = e.key),
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: active
+                                          ? VbColors.text
+                                          : VbColors.surfaceMuted,
+                                      foregroundColor: active
+                                          ? VbColors.surface
+                                          : VbColors.text,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(10),
+                                      ),
                                     ),
+                                    child: Text(e.value),
                                   ),
-                                  child: Text(e.value),
                                 ),
+                              );
+                            }),
+                            IconButton(
+                              icon: const Icon(Icons.grid_view, size: 20),
+                              tooltip: 'ウィジェットを選ぶ',
+                              onPressed: () => showWidgetPickerSheet(
+                                context,
+                                hasAgentWidget: widget.agentJob != null,
+                                onAddAgentWidget: widget.onAddAgentWidget,
                               ),
-                            );
-                          }).toList(),
+                            ),
+                          ],
                         ),
                       ),
                     ],
@@ -424,6 +499,208 @@ class _SectionHeader extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Project bar (mock's project bar, moved to thumb reach): colour dot
+/// + name, and 参照 / ゴール count chips. The name area switches
+/// project, the chips open the detail sheet.
+class _ProjectBar extends StatelessWidget {
+  const _ProjectBar({
+    required this.project,
+    required this.onPickProject,
+    required this.onOpenProjectSheet,
+  });
+
+  final Project project;
+  final VoidCallback onPickProject;
+  final VoidCallback onOpenProjectSheet;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: const BoxDecoration(
+        color: VbColors.surface,
+        border: Border(top: BorderSide(color: VbColors.border)),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(
+        children: [
+          GestureDetector(
+            onTap: onPickProject,
+            behavior: HitTestBehavior.opaque,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 12,
+                  height: 12,
+                  decoration: BoxDecoration(
+                    color: Color(project.colorValue),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: VbColors.border),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  project.name,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                    color: VbColors.text,
+                  ),
+                ),
+                const Icon(
+                  Icons.chevron_right,
+                  size: 16,
+                  color: VbColors.muted,
+                ),
+              ],
+            ),
+          ),
+          const Expanded(child: SizedBox()),
+          _CountChip(
+            label: '参照 ${project.references.length}',
+            onTap: onOpenProjectSheet,
+          ),
+          const SizedBox(width: 6),
+          _CountChip(
+            label: 'ゴール ${project.goals.length}',
+            onTap: onOpenProjectSheet,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CountChip extends StatelessWidget {
+  const _CountChip({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: VbColors.surfaceMuted,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: VbColors.border),
+        ),
+        child: Text(
+          label,
+          style: const TextStyle(fontSize: 12, color: VbColors.text),
+        ),
+      ),
+    );
+  }
+}
+
+/// Project picker sheet: thumb-reach switching, opened from the
+/// bottom project bar.
+Future<void> showProjectPickerSheet(
+  BuildContext context, {
+  required List<Project> projects,
+  required String activeProjectId,
+  required ValueChanged<String> onSelectProject,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    builder: (context) => Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'プロジェクト',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          for (final p in projects)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Container(
+                width: 12,
+                height: 12,
+                decoration: BoxDecoration(
+                  color: Color(p.colorValue),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: VbColors.border),
+                ),
+              ),
+              title: Text(p.name),
+              subtitle: Text(
+                '参照 ${p.references.length} ・ ゴール ${p.goals.length}',
+                style: const TextStyle(
+                    fontSize: 12, color: VbColors.muted),
+              ),
+              trailing: p.id == activeProjectId
+                  ? const Icon(Icons.check, size: 18)
+                  : null,
+              onTap: () {
+                onSelectProject(p.id);
+                Navigator.pop(context);
+              },
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Widget picker sheet, opened from the bottom grid button.
+/// Only the agent widget exists in v0; the rest are listed as
+/// coming later rather than faked.
+Future<void> showWidgetPickerSheet(
+  BuildContext context, {
+  required bool hasAgentWidget,
+  required VoidCallback onAddAgentWidget,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    builder: (context) => Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'ウィジェットを選ぶ',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.smart_toy, size: 20),
+            title: const Text('エージェント'),
+            subtitle: const Text(
+              'バックグラウンドの実行状況を表示',
+              style: TextStyle(fontSize: 12, color: VbColors.muted),
+            ),
+            trailing: hasAgentWidget
+                ? const Text('追加済み',
+                    style: TextStyle(
+                        fontSize: 12, color: VbColors.muted))
+                : null,
+            onTap: hasAgentWidget
+                ? null
+                : () {
+                    onAddAgentWidget();
+                    Navigator.pop(context);
+                  },
+          ),
+          const Text(
+            'MDメモ・再生中・ダウンロード・時計は今後追加します',
+            style: TextStyle(fontSize: 12, color: VbColors.muted),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 /// Display-only agent widget: one 52px tab row, progress as a 3px
@@ -507,7 +784,8 @@ class _AddWidgetButton extends StatelessWidget {
 }
 
 /// Settings sheet: tab-list vertical length and row height.
-/// Longer list shortens the widget area above it.
+/// Longer list shows more tab rows (the widget area above flexes to
+/// fill the rest); shorter list caps the rows.
 Future<void> showTabSettingsSheet(
   BuildContext context, {
   required int listLength,
@@ -517,6 +795,12 @@ Future<void> showTabSettingsSheet(
 }) {
   const lengthLabels = ['短め', '標準', '長め'];
   const rowLabels = ['コンパクト', '標準', 'ゆったり'];
+  // Local sheet state: the builder closes over the parameters, which
+  // never change after the sheet opens, so the sheet must track the
+  // current selection itself (otherwise tapping a preset updates the
+  // setting but the sheet keeps showing the old value).
+  var currentLength = listLength;
+  var currentRowHeight = rowHeight;
   return showModalBottomSheet<void>(
     context: context,
     builder: (context) => StatefulBuilder(
@@ -536,27 +820,27 @@ Future<void> showTabSettingsSheet(
               children: List.generate(3, (i) {
                 return ChoiceChip(
                   label: Text(lengthLabels[i]),
-                  selected: listLength == i,
+                  selected: currentLength == i,
                   onSelected: (_) {
                     onListLengthChanged(i);
-                    setSheetState(() {});
+                    setSheetState(() => currentLength = i);
                   },
                 );
               }),
             ),
             Slider(
-              value: listLength.toDouble(),
+              value: currentLength.toDouble(),
               min: 0,
               max: 2,
               divisions: 2,
-              label: lengthLabels[listLength],
+              label: lengthLabels[currentLength],
               onChanged: (v) {
                 onListLengthChanged(v.round());
-                setSheetState(() {});
+                setSheetState(() => currentLength = v.round());
               },
             ),
             Text(
-              '表示件数の目安: 約${[7, 9, 12][listLength]}件',
+              '表示件数の目安: 約${[4, 7, 12][currentLength]}件',
               style: const TextStyle(color: VbColors.muted, fontSize: 12),
             ),
             const SizedBox(height: 16),
@@ -570,23 +854,23 @@ Future<void> showTabSettingsSheet(
               children: List.generate(3, (i) {
                 return ChoiceChip(
                   label: Text(rowLabels[i]),
-                  selected: rowHeight == i,
+                  selected: currentRowHeight == i,
                   onSelected: (_) {
                     onRowHeightChanged(i);
-                    setSheetState(() {});
+                    setSheetState(() => currentRowHeight = i);
                   },
                 );
               }),
             ),
             Slider(
-              value: rowHeight.toDouble(),
+              value: currentRowHeight.toDouble(),
               min: 0,
               max: 2,
               divisions: 2,
-              label: rowLabels[rowHeight],
+              label: rowLabels[currentRowHeight],
               onChanged: (v) {
                 onRowHeightChanged(v.round());
-                setSheetState(() {});
+                setSheetState(() => currentRowHeight = v.round());
               },
             ),
             const SizedBox(height: 8),

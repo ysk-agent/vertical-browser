@@ -13,6 +13,7 @@ import 'widgets/sidebar.dart';
 
 const _kListLengthKey = 'vb_list_length';
 const _kRowHeightKey = 'vb_row_height';
+const _kPillTopKey = 'vb_pill_top';
 
 final _warmPool = WebViewWarmPool();
 
@@ -71,14 +72,19 @@ class _BrowserScreenState extends State<BrowserScreen> {
   AgentJob? _agentJob;
   int _listLength = 1;
   int _rowHeight = 1;
-  double _leftPillTop = 320;
+  // -1 means "not loaded yet": the pill defaults to 56% of the screen
+  // height (thumb reach, like the mock) instead of a fixed 320px.
+  double _leftPillTop = -1;
 
-  final Map<String, WebViewController> _controllers = {};
-
-  /// URL each controller last loaded. _controllerFor is the only place
-  /// that calls loadRequest, and it skips reloading the same URL so
-  /// selecting a tab or subpage never double-loads a page.
-  final Map<String, String> _loadedUrls = {};
+  /// Only the active tab owns a WebViewController. Switching tabs drops
+  /// the previous tab's controller — its platform view is disposed when
+  /// its WebViewWidget leaves the tree — instead of keeping one live
+  /// controller per tab forever. The warm pool holds at most one spare,
+  /// so at most two WebViews exist at any time.
+  WebViewController? _activeController;
+  String? _controllerTabId;
+  String? _controllerUrl;
+  bool _titleFetched = false;
 
   // Voice modal state (search button long-press).
   bool _voiceActive = false;
@@ -94,12 +100,14 @@ class _BrowserScreenState extends State<BrowserScreen> {
     _tabs = seedTabs();
     _activeProjectId = _projects.first.id;
     _activeTabId = _tabs.first.id;
+    _ensureController();
     _loadSettings();
   }
 
   @override
   void dispose() {
     _voiceTimer?.cancel();
+    _activeController = null;
     super.dispose();
   }
 
@@ -108,6 +116,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     setState(() {
       _listLength = prefs.getInt(_kListLengthKey) ?? 1;
       _rowHeight = prefs.getInt(_kRowHeightKey) ?? 1;
+      _leftPillTop = prefs.getDouble(_kPillTopKey) ?? -1;
     });
   }
 
@@ -115,6 +124,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_kListLengthKey, _listLength);
     await prefs.setInt(_kRowHeightKey, _rowHeight);
+    if (_leftPillTop >= 0) {
+      await prefs.setDouble(_kPillTopKey, _leftPillTop);
+    }
   }
 
   BrowserTab get _activeTab =>
@@ -125,58 +137,80 @@ class _BrowserScreenState extends State<BrowserScreen> {
       (p) => p.id == _activeProjectId,
       orElse: () => _projects.first);
 
-  WebViewController? _controllerFor(BrowserTab tab) {
-    if (!widget.enableWebView) return null;
-    var controller = _controllers[tab.id];
-    if (controller == null) {
-      controller = _warmPool.take();
-      controller.setNavigationDelegate(
-        NavigationDelegate(
-          onPageStarted: (_) {
-            if (mounted && tab.id == _activeTabId) {
-              setState(() => tab.state = TabState.loading);
-            }
-          },
-          onPageFinished: (_) async {
-            if (!mounted || tab.id != _activeTabId) return;
-            setState(() => tab.state = TabState.loaded);
+  /// Ensures the active tab has a controller. Called from initState and
+  /// from tab/subpage selection only — never from build(), so a rebuild
+  /// can no longer re-trigger a load. _ensureController is the only
+  /// place that calls loadRequest, and it skips reloading the same URL.
+  void _ensureController() {
+    if (!widget.enableWebView) return;
+    final tab = _activeTab;
+    if (_activeController != null && _controllerTabId == tab.id) {
+      if (_controllerUrl != tab.activeUrl) {
+        _controllerUrl = tab.activeUrl;
+        _titleFetched = false;
+        _activeController!.loadRequest(Uri.parse(tab.activeUrl));
+      }
+      return;
+    }
+    // New tab: drop the old controller and take the warm one.
+    _activeController = null;
+    _controllerTabId = null;
+    _controllerUrl = null;
+    _titleFetched = false;
+    final controller = _warmPool.take();
+    final ctrl = controller;
+    controller.setNavigationDelegate(
+      NavigationDelegate(
+        onPageStarted: (_) {
+          if (mounted &&
+              tab.id == _activeTabId &&
+              tab.state != TabState.loading) {
+            setState(() => tab.state = TabState.loading);
+          }
+        },
+        onPageFinished: (_) async {
+          if (!mounted || tab.id != _activeTabId) return;
+          // One setState for state + title, and the title is fetched
+          // at most once per page load.
+          String? newTitle;
+          if (!_titleFetched) {
+            _titleFetched = true;
             try {
-              final title =
-                  await controller!.runJavaScriptReturningResult(
-                      'document.title');
+              final title = await ctrl
+                  .runJavaScriptReturningResult('document.title');
               final text = title.toString().replaceAll('"', '');
-              if (text.isNotEmpty && mounted) {
-                setState(() => tab.title = text);
-              }
+              if (text.isNotEmpty) newTitle = text;
             } catch (_) {
               // Title lookup is best-effort.
             }
-          },
-        ),
-      );
-      _controllers[tab.id] = controller;
-    }
-    // Load only when the tab's URL differs from what this controller
-    // last loaded: a taken warm controller still holds about:blank, so
-    // its first real URL always loads here, exactly once.
-    if (_loadedUrls[tab.id] != tab.activeUrl) {
-      _loadedUrls[tab.id] = tab.activeUrl;
-      controller.loadRequest(Uri.parse(tab.activeUrl));
-    }
-    return controller;
+          }
+          if (!mounted) return;
+          setState(() {
+            tab.state = TabState.loaded;
+            if (newTitle != null) tab.title = newTitle;
+          });
+        },
+      ),
+    );
+    _activeController = controller;
+    _controllerTabId = tab.id;
+    _controllerUrl = tab.activeUrl;
+    controller.loadRequest(Uri.parse(tab.activeUrl));
   }
 
   void _selectTab(String id) {
     setState(() {
       _activeTabId = id;
       _sidebarOpen = false;
+      _ensureController();
     });
-    _controllerFor(_activeTab);
   }
 
   void _selectSubpage(int index) {
-    setState(() => _activeTab.activeSubpage = index);
-    _controllerFor(_activeTab);
+    setState(() {
+      _activeTab.activeSubpage = index;
+      _ensureController();
+    });
   }
 
   void _showSnack(String message) {
@@ -226,7 +260,14 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final controller = _controllerFor(_activeTab);
+    // The controller is owned by _ensureController(), not by build():
+    // build only reads the field.
+    final controller = _activeController;
+    // Pill default: 56% of the screen height (thumb reach, like the
+    // mock); a dragged position is remembered in SharedPreferences.
+    final pillTop = _leftPillTop < 0
+        ? MediaQuery.of(context).size.height * 0.56
+        : _leftPillTop;
     return Scaffold(
       body: Stack(
         children: [
@@ -246,11 +287,14 @@ class _BrowserScreenState extends State<BrowserScreen> {
           // Left-edge pill: tap opens the sidebar, long-press opens
           // the extension drawer.
           LeftPill(
-            top: _leftPillTop,
+            top: pillTop,
             onOpenSidebar: () => setState(() => _sidebarOpen = true),
             onSendShortcut: (shortcut) =>
                 _showSnack('$shortcut を送信しました（スタブ）'),
-            onMoved: (top) => setState(() => _leftPillTop = top),
+            onMoved: (top) {
+              setState(() => _leftPillTop = top);
+              _saveSettings();
+            },
           ),
           // Bottom-centre single pill: subpage switcher.
           Positioned(
