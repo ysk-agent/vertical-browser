@@ -83,7 +83,7 @@ jobs:
           export ANDROID_NDK_HOME="$SDK/ndk/$NDK_VERSION"
           git clone --depth 1 --branch "$RG_VERSION" https://github.com/BurntSushi/ripgrep.git /tmp/ripgrep-src
           cd /tmp/ripgrep-src
-          cargo ndk -t arm64-v8a -t x86_64 -o /tmp/rg-out build --release
+          cargo ndk -t arm64-v8a -t x86_64 -o /tmp/rg-out build --release --bin rg
           cd "$GITHUB_WORKSPACE"
           find /tmp/rg-out -type f | sort
           mkdir -p android/app/src/main/assets/rg/arm64-v8a android/app/src/main/assets/rg/x86_64
