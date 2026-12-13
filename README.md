@@ -51,6 +51,13 @@ Flutter is pinned to `3.50.1` in CI. WebView is warmed at startup
 (a warm `WebViewController` is prepared at launch and handed to a tab
 when it opens, so opening a tab never starts from a cold engine).
 
+The interactive-session emulator uses a moto g05 hardware profile
+(6.67" 720x1604, ~264 dpi, 4 GB RAM, Android 15 / API 35) to match
+Yosuke's real device (moto g05); see
+`ysk-agent/android-ci/.github/workflows/flutter-interactive-spike.yml`
+(AVD `moto-g05`, verified in the run by `adb shell wm size` /
+`wm density` / `getprop`).
+
 Signing: CI writes `android/key.properties` from repo secrets
 (`SIGNING_KEYSTORE_B64`, `SIGNING_STORE_PASS`, `SIGNING_KEY_ALIAS`,
 `SIGNING_KEY_PASS`) and signs both debug and release builds with the
