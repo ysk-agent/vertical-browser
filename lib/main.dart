@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'models.dart';
+import 'search.dart';
 import 'settings.dart';
 import 'webview_warm.dart';
 import 'widgets/pills.dart';
@@ -142,6 +143,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
   /// settles (see [DeferredTitleFetch]). One fetch per load, max.
   final _titleFetch = DeferredTitleFetch();
 
+  // Smart search history (SharedPreferences, vb_search_history) and
+  // the last-used search mode, for the search sheet.
+  List<String> _searchHistory = [];
+  SearchMode _lastSearchMode = SearchMode.web;
+
   // Voice modal state (search button long-press).
   bool _voiceActive = false;
   bool _voiceCancelled = false;
@@ -158,6 +164,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     _activeTabId = _tabs.first.id;
     _ensureController();
     _loadSettings();
+    _loadSearchHistory();
   }
 
   @override
@@ -181,6 +188,16 @@ class _BrowserScreenState extends State<BrowserScreen> {
     await VbSettingsStore.save(next, _settings);
     if (!mounted) return;
     setState(() => _settings = next);
+  }
+
+  Future<void> _loadSearchHistory() async {
+    final history = await SearchHistory.load();
+    final mode = await SearchHistory.loadMode();
+    if (!mounted) return;
+    setState(() {
+      _searchHistory = history;
+      _lastSearchMode = mode;
+    });
   }
 
   BrowserTab get _activeTab =>
@@ -336,6 +353,54 @@ class _BrowserScreenState extends State<BrowserScreen> {
     });
   }
 
+  /// Runs a smart search: the Google search URL — or AI Mode with
+  /// udm=50 — opens as a new subpage of the current tab. That follows
+  /// the tab = main + subpages structure: a search stacks inside the
+  /// tab instead of opening a new tab, so the page behind it stays
+  /// one swipe (bottom pill) away.
+  ///
+  /// The history write is fire-and-forget: the page opens at once,
+  /// without waiting for SharedPreferences I/O (the record is still
+  /// logged as VB_SEARCH for adb logcat). Awaiting the write first
+  /// also made the subpage appear a frame late in widget tests.
+  void _doSmartSearch(String query, SearchMode mode) {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return;
+    unawaited(SearchHistory.record(trimmed, mode));
+    final url = buildGoogleSearchUrl(trimmed, mode: mode);
+    final tab = _activeTab;
+    tab.subpages.add(SubPage(
+      id: 'search-${DateTime.now().millisecondsSinceEpoch}',
+      title: '検索: $trimmed',
+      url: url.toString(),
+    ));
+    setState(() {
+      _searchHistory = [
+        trimmed,
+        ..._searchHistory.where((h) => h != trimmed),
+      ].take(SearchHistory.maxEntries).toList();
+      _lastSearchMode = mode;
+      tab.activeSubpage = tab.subpages.length - 1;
+      _ensureController();
+    });
+  }
+
+  /// Opens the smart search sheet with the current history and the
+  /// last-used mode.
+  void _openSearchSheet(String initialQuery) {
+    showSearchSheet(
+      context,
+      initialQuery: initialQuery,
+      initialMode: _lastSearchMode,
+      searchHistory: _searchHistory,
+      onSmartSearch: _doSmartSearch,
+      onClearHistory: () {
+        SearchHistory.clear();
+        setState(() => _searchHistory = []);
+      },
+    );
+  }
+
   void _showSnack(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
@@ -370,14 +435,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     if (cancelled) {
       _showSnack('キャンセルしました');
     } else {
-      showSearchSheet(
-        context,
-        tabs: _tabs,
-        history: _history,
-        projects: _projects,
-        initialQuery: recognised,
-        onSelectTab: _selectTab,
-      );
+      _openSearchSheet(recognised);
     }
   }
 
@@ -435,14 +493,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
             left: 16,
             bottom: 16,
             child: SearchButton(
-              onTap: () => showSearchSheet(
-                context,
-                tabs: _tabs,
-                history: _history,
-                projects: _projects,
-                initialQuery: '',
-                onSelectTab: _selectTab,
-              ),
+              onTap: () => _openSearchSheet(''),
               onVoiceStart: _onVoiceStart,
               // Only rebuild when the cancel state actually flips:
               // the long-press move callback fires on every pointer

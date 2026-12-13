@@ -36,6 +36,17 @@ Application ID: `dev.moriya.verticalbrowser` (new ID).
 - The browser must first work as an everyday browser — fast opening,
   stable tabs, history — with the Project/Workspace/Task + agent layer
   on top, never hindering normal browsing.
+- Search button (bottom left) is smart search, not tab search: type a
+  query and open a Google search in the WebView, as a subpage of the
+  current tab. The sheet slides in from the left on an iOS-style
+  spring (fast start, smooth settle) and focuses the field at once so
+  the keyboard is already up. Mode switch: Google検索, or AI Mode
+  (`google.com/search?q=...&udm=50`). Search history is kept in
+  SharedPreferences (`vb_search_history`, max 20) and logged as
+  `VB_SEARCH` lines for `adb logcat`. Note: Yosuke's message wrote
+  "utm=50", but AI Mode is `udm=50` (`utm_*` is marketing tracking);
+  `udm` is undocumented, so re-check it against a live result page
+  if AI Mode ever stops opening.
 
 ## Development
 

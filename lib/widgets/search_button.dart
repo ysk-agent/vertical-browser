@@ -1,12 +1,16 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
-import '../models.dart';
+import '../search.dart';
 import 'sidebar.dart';
 
 /// Bottom-left search button with a mic badge.
-/// Tap opens the search sheet (tabs / history / references).
+/// Tap opens the smart search sheet: type a query and run a Google
+/// search (or Google AI Mode) in the WebView. This is NOT a tab
+/// search — tabs, history and references are not filtered here.
 /// Long-press shows the voice modal only while held; releasing
-/// opens the search sheet with the recognised text, sliding up
+/// opens the smart search sheet with the recognised text, sliding up
 /// cancels. Voice recognition is a stub in v0.
 class SearchButton extends StatelessWidget {
   const SearchButton({
@@ -147,41 +151,114 @@ class VoiceModal extends StatelessWidget {
   }
 }
 
+/// Damped-spring ease-out, modelled on iOS sheet / sidebar motion:
+/// the panel covers most of the distance in the first ~60ms, then
+/// settles smoothly with a barely visible (~0.6%) overshoot — fast
+/// initial velocity, smooth deceleration, no bounce.
+///
+/// This is the underdamped spring step response
+///   x(t) = 1 - e^(-ζωt)·(cos(ωd·t) + (ζ/√(1-ζ²))·sin(ωd·t)),
+/// with damping ratio ζ = 0.85 and ω = 16. It is a curve, not a
+/// simulation, so it can drive the dialog's route animation directly.
+/// Yosuke's note on Apple (2026-12-13) is the reason this is here:
+/// their essence is making low-spec devices feel comfortable, and
+/// that is what the vertical browser is optimising for on moto g05.
+class IosSpringCurve extends Curve {
+  const IosSpringCurve();
+
+  static const _zeta = 0.85;
+  static const _omega = 16.0;
+
+  @override
+  double transform(double t) {
+    final omegaD = _omega * math.sqrt(1 - _zeta * _zeta);
+    final decay = math.exp(-_zeta * _omega * t);
+    final ratio = _zeta / math.sqrt(1 - _zeta * _zeta);
+    return 1 -
+        decay *
+            (math.cos(omegaD * t) + ratio * math.sin(omegaD * t));
+  }
+}
+
+/// Called when the user runs a smart search: the trimmed [query] and
+/// the chosen [mode] (Google search or AI Mode).
+typedef SmartSearchCallback = void Function(String query, SearchMode mode);
+
+/// Smart search sheet: a query field, a Google検索 / AI Mode switch,
+/// and the past search history.
+///
+/// The sheet slides in from the LEFT, not from the bottom: a 200ms
+/// ease-out slide, so it feels immediate. It opens as a full-height
+/// panel (86% of the screen width, like the sidebar) and the query
+/// field takes focus at once so the keyboard is already up.
+///
+/// The result opens in the WebView (as a subpage of the current tab,
+/// via [onSmartSearch]); nothing here filters tabs, history or
+/// references — that is deliberately not this button's job.
 Future<void> showSearchSheet(
   BuildContext context, {
-  required List<BrowserTab> tabs,
-  required List<String> history,
-  required List<Project> projects,
   required String initialQuery,
-  required ValueChanged<String> onSelectTab,
+  required SearchMode initialMode,
+  required List<String> searchHistory,
+  required SmartSearchCallback onSmartSearch,
+  required VoidCallback onClearHistory,
 }) {
-  return showModalBottomSheet<void>(
+  return showGeneralDialog<void>(
     context: context,
-    isScrollControlled: true,
-    builder: (context) => _SearchSheet(
-      tabs: tabs,
-      history: history,
-      projects: projects,
-      initialQuery: initialQuery,
-      onSelectTab: onSelectTab,
-    ),
+    barrierDismissible: true,
+    barrierLabel: '検索を閉じる',
+    barrierColor: Colors.black54,
+    // Fast slide-in from the left on an iOS-style spring; the old
+    // bottom sheet felt slow. ~60ms to cover most of the distance,
+    // then a smooth settle inside 300ms.
+    transitionDuration: const Duration(milliseconds: 300),
+    pageBuilder: (context, animation, secondaryAnimation) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: Material(
+          color: VbColors.background,
+          child: SizedBox(
+            width: MediaQuery.of(context).size.width * 0.86,
+            height: double.infinity,
+            child: SafeArea(
+              child: _SearchSheet(
+                initialQuery: initialQuery,
+                initialMode: initialMode,
+                searchHistory: searchHistory,
+                onSmartSearch: onSmartSearch,
+                onClearHistory: onClearHistory,
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+    transitionBuilder: (context, animation, secondaryAnimation, child) {
+      return SlideTransition(
+        position:
+            Tween<Offset>(begin: const Offset(-1, 0), end: Offset.zero)
+                .animate(CurvedAnimation(
+                    parent: animation, curve: const IosSpringCurve())),
+        child: child,
+      );
+    },
   );
 }
 
 class _SearchSheet extends StatefulWidget {
   const _SearchSheet({
-    required this.tabs,
-    required this.history,
-    required this.projects,
     required this.initialQuery,
-    required this.onSelectTab,
+    required this.initialMode,
+    required this.searchHistory,
+    required this.onSmartSearch,
+    required this.onClearHistory,
   });
 
-  final List<BrowserTab> tabs;
-  final List<String> history;
-  final List<Project> projects;
   final String initialQuery;
-  final ValueChanged<String> onSelectTab;
+  final SearchMode initialMode;
+  final List<String> searchHistory;
+  final SmartSearchCallback onSmartSearch;
+  final VoidCallback onClearHistory;
 
   @override
   State<_SearchSheet> createState() => _SearchSheetState();
@@ -189,13 +266,19 @@ class _SearchSheet extends StatefulWidget {
 
 class _SearchSheetState extends State<_SearchSheet> {
   late final TextEditingController _controller;
-  late String _query;
+  late SearchMode _mode;
+  late List<String> _history;
 
   @override
   void initState() {
     super.initState();
-    _query = widget.initialQuery;
-    _controller = TextEditingController(text: _query);
+    _controller = TextEditingController(text: widget.initialQuery);
+    // Cursor at the end, so a voice-recognised query can be edited
+    // or searched as-is without moving the cursor first.
+    _controller.selection =
+        TextSelection.collapsed(offset: _controller.text.length);
+    _mode = widget.initialMode;
+    _history = List<String>.from(widget.searchHistory);
   }
 
   @override
@@ -204,21 +287,17 @@ class _SearchSheetState extends State<_SearchSheet> {
     super.dispose();
   }
 
+  bool get _canSearch => _controller.text.trim().isNotEmpty;
+
+  void _submit([String? query]) {
+    final q = (query ?? _controller.text).trim();
+    if (q.isEmpty) return;
+    Navigator.pop(context);
+    widget.onSmartSearch(q, _mode);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final q = _query.toLowerCase();
-    final tabHits = widget.tabs
-        .where((t) =>
-            t.title.toLowerCase().contains(q) ||
-            t.domain.toLowerCase().contains(q))
-        .toList();
-    final historyHits = widget.history
-        .where((h) => h.toLowerCase().contains(q))
-        .toList();
-    final refHits = widget.projects
-        .expand((p) => p.references)
-        .where((r) => r.toLowerCase().contains(q))
-        .toList();
     return Padding(
       padding: EdgeInsets.only(
         left: 16,
@@ -227,48 +306,101 @@ class _SearchSheetState extends State<_SearchSheet> {
         bottom: MediaQuery.of(context).viewInsets.bottom + 16,
       ),
       child: Column(
-        mainAxisSize: MainAxisSize.min,
+        // Full-height panel: the history list expands to fill it.
+        mainAxisSize: MainAxisSize.max,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           TextField(
             controller: _controller,
-            autofocus: _query.isEmpty,
+            // Focus at once so the keyboard is already up when the
+            // panel slides in — no extra tap to start typing.
+            autofocus: true,
+            textInputAction: TextInputAction.search,
             decoration: const InputDecoration(
-              hintText: 'タブ・履歴・参照を検索',
+              hintText: 'Googleで検索',
               prefixIcon: Icon(Icons.search),
               border: OutlineInputBorder(),
             ),
-            onChanged: (v) => setState(() => _query = v),
+            onChanged: (_) => setState(() {}),
+            onSubmitted: (_) => _submit(),
           ),
           const SizedBox(height: 12),
-          if (tabHits.isNotEmpty) ...[
-            const Text('タブ',
-                style: TextStyle(fontWeight: FontWeight.bold)),
-            for (final t in tabHits)
-              ListTile(
-                title: Text(t.title),
-                subtitle: Text(t.domain),
-                onTap: () {
-                  Navigator.pop(context);
-                  widget.onSelectTab(t.id);
-                },
-              ),
-          ],
-          if (historyHits.isNotEmpty) ...[
-            const Text('履歴',
-                style: TextStyle(fontWeight: FontWeight.bold)),
-            for (final h in historyHits) ListTile(title: Text(h)),
-          ],
-          if (refHits.isNotEmpty) ...[
-            const Text('参照',
-                style: TextStyle(fontWeight: FontWeight.bold)),
-            for (final r in refHits) ListTile(title: Text(r)),
-          ],
-          if (tabHits.isEmpty && historyHits.isEmpty && refHits.isEmpty)
+          Wrap(
+            spacing: 8,
+            children: SearchMode.values.map((m) {
+              return ChoiceChip(
+                label: Text(m.label),
+                selected: _mode == m,
+                onSelected: (_) => setState(() => _mode = m),
+                selectedColor: VbColors.silver,
+                backgroundColor: VbColors.surface,
+                labelStyle: const TextStyle(color: VbColors.text),
+                side: const BorderSide(color: VbColors.border),
+              );
+            }).toList(),
+          ),
+          if (_mode == SearchMode.aiMode)
             const Padding(
-              padding: EdgeInsets.symmetric(vertical: 16),
-              child: Text('候補がありません',
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                'AI Mode で開きます（udm=50）',
+                style: TextStyle(fontSize: 11, color: VbColors.muted),
+              ),
+            ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: _canSearch ? _submit : null,
+              style: FilledButton.styleFrom(
+                backgroundColor: VbColors.text,
+                foregroundColor: VbColors.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              child: Text(
+                  _mode == SearchMode.aiMode ? 'AI Mode で検索' : '検索する'),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              const Text('検索履歴',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
+              const Spacer(),
+              if (_history.isNotEmpty)
+                TextButton(
+                  onPressed: () {
+                    widget.onClearHistory();
+                    setState(() => _history = []);
+                  },
+                  child: const Text('消去',
+                      style: TextStyle(color: VbColors.muted)),
+                ),
+            ],
+          ),
+          if (_history.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text('まだ検索履歴がありません',
                   style: TextStyle(color: VbColors.muted)),
+            )
+          else
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final h in _history)
+                    ListTile(
+                      leading:
+                          const Icon(Icons.history, color: VbColors.muted),
+                      title: Text(h),
+                      contentPadding: EdgeInsets.zero,
+                      onTap: () => _submit(h),
+                    ),
+                ],
+              ),
             ),
         ],
       ),
