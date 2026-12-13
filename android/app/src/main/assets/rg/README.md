@@ -18,6 +18,10 @@ cross-compiled from source in CI (`.github/workflows/build.yml` and
   (`https://github.com/BurntSushi/ripgrep.git`)
 - `cargo-ndk` (`-t arm64-v8a -t x86_64 build --release`),
   NDK `27.2.12479018`, Rust stable
+- the binaries are stripped with the NDK `llvm-strip` afterwards:
+  ripgrep's release profile keeps debug info (~32 MB per binary),
+  stripped it is ~6 MB, which matters for the APK size on a
+  low-spec phone
 
 Neither binary can execute on the Linux CI runner (both link
 against Android's bionic libc), so CI verifies them with `file`

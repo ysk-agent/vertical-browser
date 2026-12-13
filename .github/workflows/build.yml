@@ -97,6 +97,10 @@ jobs:
             if [ ! -x "$bin" ]; then echo "ripgrep binary missing for $abi"; find /tmp/ripgrep-src/target -type f | head -20; exit 1; fi
             cp "$bin" "android/app/src/main/assets/rg/$abi/rg"
             chmod 755 "android/app/src/main/assets/rg/$abi/rg"
+            # Strip debug info: ripgrep's release profile keeps it and
+            # each binary is ~32 MB; stripped it is ~6 MB, which matters
+            # for the APK size on a low-spec phone.
+            "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" "android/app/src/main/assets/rg/$abi/rg"
             file "android/app/src/main/assets/rg/$abi/rg"
           done
           ls -l android/app/src/main/assets/rg/arm64-v8a/rg android/app/src/main/assets/rg/x86_64/rg
