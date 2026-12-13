@@ -7,6 +7,7 @@ import 'models.dart';
 import 'ripgrep.dart';
 import 'search.dart';
 import 'settings.dart';
+import 'webview_performance.dart';
 import 'webview_warm.dart';
 import 'widgets/pills.dart';
 import 'widgets/project_sheet.dart';
@@ -285,6 +286,12 @@ class _BrowserScreenState extends State<BrowserScreen> {
     _controllerTabId = tab.id;
     _controllerUrl = tab.activeUrl;
     controller.loadRequest(Uri.parse(tab.activeUrl));
+    // Raise the renderer priority once the WebViewWidget is attached:
+    // the Kotlin side walks the view hierarchy, so the platform view
+    // must be in the tree. The service retries if it is not yet.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(WebViewPerformance().boostRendererPriority());
+    });
   }
 
   void _selectTab(String id) {
