@@ -327,4 +327,79 @@ void main() {
     );
     expect(lines.length, 1);
   });
+
+  group('DeferredTitleFetch: one fetch per load, after the page settles',
+      () {
+    test('arming twice still fetches exactly once', () async {
+      final gate = DeferredTitleFetch(
+        delay: const Duration(milliseconds: 10),
+      );
+      var runs = 0;
+      gate.arm(() => runs++);
+      gate.arm(() => runs++);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(runs, 1);
+      expect(gate.fetched, isTrue);
+      gate.dispose();
+    });
+
+    test('arming again after the fetch ran is a no-op', () async {
+      final gate = DeferredTitleFetch(
+        delay: const Duration(milliseconds: 10),
+      );
+      var runs = 0;
+      gate.arm(() => runs++);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      gate.arm(() => runs++);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(runs, 1);
+      gate.dispose();
+    });
+
+    test('cancel drops a pending fetch', () async {
+      final gate = DeferredTitleFetch(
+        delay: const Duration(milliseconds: 10),
+      );
+      var runs = 0;
+      gate.arm(() => runs++);
+      gate.cancel();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(runs, 0);
+      expect(gate.fetched, isFalse);
+      gate.dispose();
+    });
+
+    test('reset allows a fresh fetch for the next load', () async {
+      final gate = DeferredTitleFetch(
+        delay: const Duration(milliseconds: 10),
+      );
+      var runs = 0;
+      gate.arm(() => runs++);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(runs, 1);
+      gate.reset();
+      expect(gate.fetched, isFalse);
+      gate.arm(() => runs++);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(runs, 2);
+      gate.dispose();
+    });
+
+    test('fetch does not run before the delay', () async {
+      final gate = DeferredTitleFetch(
+        delay: const Duration(milliseconds: 200),
+      );
+      var runs = 0;
+      gate.arm(() => runs++);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(runs, 0);
+      gate.dispose();
+    });
+  });
+
+  // Note: WebViewWarmPool itself is not unit-tested here — constructing
+  // a real WebViewController needs WebViewPlatform.instance, which is
+  // unset in unit tests (see the pool's hasSpare seam for a future
+  // fake-platform test). The deferred rebuild is verified by
+  // flutter analyze + the CI build + emulator hot-reload checks.
 }

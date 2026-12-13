@@ -48,6 +48,56 @@ class VerticalBrowserApp extends StatelessWidget {
   }
 }
 
+/// Fetches the page title once per load, but only after the page has
+/// had [delay] to settle.
+///
+/// The old code ran `runJavaScriptReturningResult('document.title')`
+/// synchronously inside `onPageFinished` — a platform-channel round
+/// trip into the renderer at the exact moment the page was still
+/// settling, followed by a full-tree setState. On a 4GB phone (moto
+/// g05) that round trip competes with the page's own painting and
+/// scrolling, which is felt as sluggishness inside the tab. Arming
+/// the fetch with a short delay lets the load settle first; re-arming
+/// replaces a pending fetch so a burst of finish events still fetches
+/// once, and [reset] (on a new navigation) drops a stale pending
+/// fetch and allows the next load to fetch again.
+class DeferredTitleFetch {
+  DeferredTitleFetch({this.delay = const Duration(milliseconds: 800)});
+
+  final Duration delay;
+  Timer? _timer;
+  bool _fetched = false;
+
+  /// True once the fetch has run for the current load.
+  bool get fetched => _fetched;
+
+  /// Schedules [fetch] to run after [delay], replacing any pending
+  /// fetch. No-op once the fetch has already run for this load.
+  void arm(VoidCallback fetch) {
+    if (_fetched) return;
+    _timer?.cancel();
+    _timer = Timer(delay, () {
+      _timer = null;
+      _fetched = true;
+      fetch();
+    });
+  }
+
+  /// Drops a pending fetch (e.g. a new navigation started).
+  void cancel() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  /// Allows the next load to fetch again.
+  void reset() {
+    cancel();
+    _fetched = false;
+  }
+
+  void dispose() => cancel();
+}
+
 class BrowserScreen extends StatefulWidget {
   const BrowserScreen({super.key, this.enableWebView = true});
 
@@ -81,7 +131,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
   WebViewController? _activeController;
   String? _controllerTabId;
   String? _controllerUrl;
-  bool _titleFetched = false;
+
+  /// Title fetch for the current load, deferred until the page
+  /// settles (see [DeferredTitleFetch]). One fetch per load, max.
+  final _titleFetch = DeferredTitleFetch();
 
   // Voice modal state (search button long-press).
   bool _voiceActive = false;
@@ -104,6 +157,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
   @override
   void dispose() {
     _voiceTimer?.cancel();
+    _titleFetch.dispose();
+    _warmPool.dispose();
     _activeController = null;
     super.dispose();
   }
@@ -140,7 +195,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     if (_activeController != null && _controllerTabId == tab.id) {
       if (_controllerUrl != tab.activeUrl) {
         _controllerUrl = tab.activeUrl;
-        _titleFetched = false;
+        _titleFetch.reset();
         _activeController!.loadRequest(Uri.parse(tab.activeUrl));
       }
       return;
@@ -149,25 +204,35 @@ class _BrowserScreenState extends State<BrowserScreen> {
     _activeController = null;
     _controllerTabId = null;
     _controllerUrl = null;
-    _titleFetched = false;
+    _titleFetch.reset();
     final controller = _warmPool.take();
     final ctrl = controller;
     controller.setNavigationDelegate(
       NavigationDelegate(
         onPageStarted: (_) {
+          // A new navigation starts: drop any title fetch pending
+          // for the previous page and allow the new load to fetch.
+          _titleFetch.reset();
           if (mounted &&
               tab.id == _activeTabId &&
               tab.state != TabState.loading) {
             setState(() => tab.state = TabState.loading);
           }
         },
-        onPageFinished: (_) async {
+        onPageFinished: (_) {
           if (!mounted || tab.id != _activeTabId) return;
-          // One setState for state + title, and the title is fetched
-          // at most once per page load.
-          String? newTitle;
-          if (!_titleFetched) {
-            _titleFetched = true;
+          // State only, no JavaScript yet: the title fetch is
+          // deferred through [_titleFetch] so the platform-channel
+          // round trip runs after the page settles instead of in the
+          // same frame as the load finishing. The title setState
+          // below runs at most once per load, and only if the title
+          // actually changed.
+          if (tab.state != TabState.loaded) {
+            setState(() => tab.state = TabState.loaded);
+          }
+          _titleFetch.arm(() async {
+            if (!mounted || tab.id != _activeTabId) return;
+            String? newTitle;
             try {
               final title = await ctrl
                   .runJavaScriptReturningResult('document.title');
@@ -176,11 +241,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
             } catch (_) {
               // Title lookup is best-effort.
             }
-          }
-          if (!mounted) return;
-          setState(() {
-            tab.state = TabState.loaded;
-            if (newTitle != null) tab.title = newTitle;
+            if (!mounted ||
+                newTitle == null ||
+                newTitle == tab.title) {
+              return;
+            }
+            final title = newTitle;
+            setState(() => tab.title = title);
           });
         },
       ),
@@ -314,8 +381,15 @@ class _BrowserScreenState extends State<BrowserScreen> {
                 onSelectTab: _selectTab,
               ),
               onVoiceStart: _onVoiceStart,
-              onVoiceMove: (cancelled) =>
-                  setState(() => _voiceCancelled = cancelled),
+              // Only rebuild when the cancel state actually flips:
+              // the long-press move callback fires on every pointer
+              // move, and each setState rebuilds the whole screen
+              // including the WebViewWidget.
+              onVoiceMove: (cancelled) {
+                if (cancelled != _voiceCancelled) {
+                  setState(() => _voiceCancelled = cancelled);
+                }
+              },
               onVoiceEnd: _onVoiceEnd,
             ),
           ),
