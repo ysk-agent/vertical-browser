@@ -75,6 +75,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   final Map<String, WebViewController> _controllers = {};
 
+  /// URL each controller last loaded. _controllerFor is the only place
+  /// that calls loadRequest, and it skips reloading the same URL so
+  /// selecting a tab or subpage never double-loads a page.
+  final Map<String, String> _loadedUrls = {};
+
   // Voice modal state (search button long-press).
   bool _voiceActive = false;
   bool _voiceCancelled = false;
@@ -150,6 +155,12 @@ class _BrowserScreenState extends State<BrowserScreen> {
         ),
       );
       _controllers[tab.id] = controller;
+    }
+    // Load only when the tab's URL differs from what this controller
+    // last loaded: a taken warm controller still holds about:blank, so
+    // its first real URL always loads here, exactly once.
+    if (_loadedUrls[tab.id] != tab.activeUrl) {
+      _loadedUrls[tab.id] = tab.activeUrl;
       controller.loadRequest(Uri.parse(tab.activeUrl));
     }
     return controller;
@@ -160,13 +171,12 @@ class _BrowserScreenState extends State<BrowserScreen> {
       _activeTabId = id;
       _sidebarOpen = false;
     });
-    final tab = _activeTab;
-    _controllerFor(tab)?.loadRequest(Uri.parse(tab.activeUrl));
+    _controllerFor(_activeTab);
   }
 
   void _selectSubpage(int index) {
     setState(() => _activeTab.activeSubpage = index);
-    _controllerFor(_activeTab)?.loadRequest(Uri.parse(_activeTab.activeUrl));
+    _controllerFor(_activeTab);
   }
 
   void _showSnack(String message) {

@@ -1,4 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- WebView needs network access; without INTERNET it falls back to
+         the cache and pages fail with net::ERR_CACHE_MISS. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <application
         android:label="Vertical Browser"
         android:name="${applicationName}"
