@@ -70,17 +70,17 @@ jobs:
           export ANDROID_NDK_HOME="$SDK/ndk/$NDK_VERSION"
           git clone --depth 1 --branch "$RG_VERSION" https://github.com/BurntSushi/ripgrep.git /tmp/ripgrep-src
           cd /tmp/ripgrep-src
-          cargo ndk -t arm64-v8a -t x86_64 -o /tmp/rg-out build --release --bin rg
+          cargo ndk -t arm64-v8a -t x86_64 build --release --bin rg
           cd "$GITHUB_WORKSPACE"
-          find /tmp/rg-out -type f | sort
+          find /tmp/ripgrep-src/target -name rg -type f | sort
           mkdir -p android/app/src/main/assets/rg/arm64-v8a android/app/src/main/assets/rg/x86_64
           for abi in arm64-v8a x86_64; do
             if [ "$abi" = "arm64-v8a" ]; then
-              bin=$(find /tmp/rg-out \( -path "*arm64-v8a*" -o -path "*aarch64-linux-android*" \) -name rg -type f | head -n 1)
+              bin="/tmp/ripgrep-src/target/aarch64-linux-android/release/rg"
             else
-              bin=$(find /tmp/rg-out -path "*x86_64*" -name rg -type f | head -n 1)
+              bin="/tmp/ripgrep-src/target/x86_64-linux-android/release/rg"
             fi
-            if [ -z "$bin" ]; then echo "ripgrep binary missing for $abi"; exit 1; fi
+            if [ ! -x "$bin" ]; then echo "ripgrep binary missing for $abi"; find /tmp/ripgrep-src/target -type f | head -20; exit 1; fi
             cp "$bin" "android/app/src/main/assets/rg/$abi/rg"
             chmod 755 "android/app/src/main/assets/rg/$abi/rg"
             file "android/app/src/main/assets/rg/$abi/rg"
