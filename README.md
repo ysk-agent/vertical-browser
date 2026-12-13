@@ -135,3 +135,45 @@ itself can be dumped on a debuggable build:
 adb shell run-as dev.moriya.verticalbrowser cat \
   shared_prefs/dev.moriya.verticalbrowser.xml
 ```
+
+## Agent search (ripgrep)
+
+The agent's data policy is MD + JSONL, plain text, so the agent's
+`searchMd` tool searches the whole workspace with one tool
+(`lib/agent_tools.dart`, implementation in `lib/ripgrep.dart`).
+ripgrep has no official Android release, so the binary is
+cross-compiled from source in CI (step "Build ripgrep for Android" in
+`build.yml` and `release.yml`): ripgrep `14.1.1` via `cargo-ndk`
+(`-t arm64-v8a -t x86_64 build --release`, NDK `27.2.12479018`),
+shipped in the APK under `android/app/src/main/assets/rg/<abi>/rg`
+(`arm64-v8a` for moto g05, `x86_64` for the emulator). The built
+binaries are gitignored; only `assets/rg/README.md` is tracked.
+
+At startup the Kotlin side
+(`android/app/src/main/kotlin/dev/moriya/verticalbrowser/RipgrepRunner.kt`)
+copies the binary for the device ABI to the app's private directory
+(`<filesDir>/rg/rg`), makes it executable, and calls it through
+`ProcessBuilder` with an argument list — never through a shell.
+External storage is mounted `noexec`, so the private directory is the
+only place it can live. The Dart side validates the arguments and
+parses the `--json` output; the Kotlin side is the trust boundary.
+
+Agent constraints (enforced on both sides):
+
+- Search root is confined to the workspace (`<filesDir>/workspace`);
+  a root outside it is rejected.
+- Only `*.md` and `*.jsonl` are searched (the unified data formats).
+- `--no-ignore` is passed, so a `.gitignore` in the workspace can
+  never hide the user's own notes from the agent.
+- `rg --json`, `-j 2` threads, at most 200 matches, 10 s timeout
+  (moto g05 is low-spec).
+
+Verify later with adb, no screenshot needed:
+
+```
+adb logcat -s flutter | grep RG_SEARCH
+  RG_SEARCH ready ripgrep 14.1.1
+  RG_SEARCH query=vertical matches=3 truncated=false
+adb shell run-as dev.moriya.verticalbrowser ls -l files/rg
+adb shell run-as dev.moriya.verticalbrowser files/rg/rg --version
+```

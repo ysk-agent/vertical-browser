@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'models.dart';
+import 'ripgrep.dart';
 import 'search.dart';
 import 'settings.dart';
 import 'webview_warm.dart';
@@ -165,6 +166,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
     _ensureController();
     _loadSettings();
     _loadSearchHistory();
+    // Best-effort: make the bundled ripgrep usable for the agent's
+    // search-MD tool. Never fatal: a missing binary only logs
+    // `RG_SEARCH unavailable: ...` (visible in `adb logcat`).
+    unawaited(RipgrepService().ensureInstalled());
   }
 
   @override

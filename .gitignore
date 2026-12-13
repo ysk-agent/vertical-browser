@@ -46,3 +46,8 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Built ripgrep binaries (built by CI into the APK; never committed).
+# Only android/app/src/main/assets/rg/README.md is tracked.
+/android/app/src/main/assets/rg/arm64-v8a/rg
+/android/app/src/main/assets/rg/x86_64/rg

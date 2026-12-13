@@ -62,6 +62,43 @@ jobs:
           key: gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties', 'pubspec.yaml') }}
           restore-keys: gradle-
       - run: flutter pub get
+      - name: Build ripgrep for Android (agent search)
+        # ripgrep has no official Android release: cross-compile the
+        # pinned source with cargo-ndk and ship the binaries in the APK
+        # under android/app/src/main/assets/rg/<abi>/rg. The x86_64
+        # binary is smoke-tested on the runner; the arm64-v8a binary
+        # cannot run there and is verified with `file` instead.
+        env:
+          RG_VERSION: "14.1.1"
+          NDK_VERSION: "27.2.12479018"
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo install cargo-ndk --locked
+          rustup target add aarch64-linux-android x86_64-linux-android
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
+          export ANDROID_NDK_HOME="$SDK/ndk/$NDK_VERSION"
+          git clone --depth 1 --branch "$RG_VERSION" https://github.com/BurntSushi/ripgrep.git /tmp/ripgrep-src
+          cd /tmp/ripgrep-src
+          cargo ndk -t arm64-v8a -t x86_64 -o /tmp/rg-out build --release
+          cd "$GITHUB_WORKSPACE"
+          find /tmp/rg-out -type f | sort
+          mkdir -p android/app/src/main/assets/rg/arm64-v8a android/app/src/main/assets/rg/x86_64
+          for abi in arm64-v8a x86_64; do
+            if [ "$abi" = "arm64-v8a" ]; then
+              bin=$(find /tmp/rg-out \( -path "*arm64-v8a*" -o -path "*aarch64-linux-android*" \) -name rg -type f | head -n 1)
+            else
+              bin=$(find /tmp/rg-out -path "*x86_64*" -name rg -type f | head -n 1)
+            fi
+            if [ -z "$bin" ]; then echo "ripgrep binary missing for $abi"; exit 1; fi
+            cp "$bin" "android/app/src/main/assets/rg/$abi/rg"
+            chmod 755 "android/app/src/main/assets/rg/$abi/rg"
+            file "android/app/src/main/assets/rg/$abi/rg"
+          done
+          ./android/app/src/main/assets/rg/x86_64/rg --version
       - run: flutter build apk --release
       - name: Rename, hash, and print signer
         run: |
