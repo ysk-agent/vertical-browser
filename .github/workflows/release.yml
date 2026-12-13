@@ -85,7 +85,7 @@ jobs:
             chmod 755 "android/app/src/main/assets/rg/$abi/rg"
             file "android/app/src/main/assets/rg/$abi/rg"
           done
-          ./android/app/src/main/assets/rg/x86_64/rg --version
+          ls -l android/app/src/main/assets/rg/arm64-v8a/rg android/app/src/main/assets/rg/x86_64/rg
       - run: flutter build apk --release
       - name: Rename, hash, and verify signer
         run: |

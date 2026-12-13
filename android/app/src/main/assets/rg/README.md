@@ -19,9 +19,10 @@ cross-compiled from source in CI (`.github/workflows/build.yml` and
 - `cargo-ndk` (`-t arm64-v8a -t x86_64 build --release`),
   NDK `27.2.12479018`, Rust stable
 
-The x86_64 binary is smoke-tested in CI (`rg --version`); the
-arm64-v8a binary cannot run on the x86_64 runner and is verified by
-`file` output instead.
+Neither binary can execute on the Linux CI runner (both link
+against Android's bionic libc), so CI verifies them with `file`
+output and size; execution is verified on-device or on the emulator
+after install (`rg --version`).
 
 ## Runtime
 

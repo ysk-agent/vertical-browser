@@ -65,9 +65,10 @@ jobs:
       - name: Build ripgrep for Android (agent search)
         # ripgrep has no official Android release: cross-compile the
         # pinned source with cargo-ndk and ship the binaries in the APK
-        # under android/app/src/main/assets/rg/<abi>/rg. The x86_64
-        # binary is smoke-tested on the runner; the arm64-v8a binary
-        # cannot run there and is verified with `file` instead.
+        # under android/app/src/main/assets/rg/<abi>/rg. Neither
+        # binary can execute on the Linux runner (they link against
+        # Android's bionic libc), so both are verified with `file`
+        # and size here; execution is verified on-device after install.
         env:
           RG_VERSION: "14.1.1"
           NDK_VERSION: "27.2.12479018"
@@ -98,7 +99,7 @@ jobs:
             chmod 755 "android/app/src/main/assets/rg/$abi/rg"
             file "android/app/src/main/assets/rg/$abi/rg"
           done
-          ./android/app/src/main/assets/rg/x86_64/rg --version
+          ls -l android/app/src/main/assets/rg/arm64-v8a/rg android/app/src/main/assets/rg/x86_64/rg
       - run: flutter build apk --release
       - name: Rename, hash, and print signer
         run: |
