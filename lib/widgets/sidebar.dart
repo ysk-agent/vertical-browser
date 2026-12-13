@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../models.dart';
+import '../settings.dart';
 
 /// Neutral palette for the whole app. No blue accent anywhere.
 class VbColors {
@@ -15,32 +16,30 @@ class VbColors {
   static const waiting = Color(0xFFB98A2F);
 }
 
-const List<double> kRowHeights = [44, 52, 60];
-
+/// Row-height preset values live in [VbSettings.rowHeightPresets]
+/// (44 / 52 / 60); the exact height is settings.rowHeightPx and can
+/// be fine-tuned 1px at a time from the settings screen.
+///
 /// Max visible tab rows per list-length setting (短め / 標準 / 長め).
 /// The setting caps the tab list itself: the lower limit used to be
 /// ~7 rows and the list still filled the whole sidebar because it was
 /// an Expanded; now 短め really shows at most 4 rows.
 const List<int> kMaxTabRows = [4, 7, 12];
 
-/// Widget-area cap: the top widget zone is a flexible area (empty by
-/// default, user-chosen widgets only), but it must never crowd out the
-/// tab list. With 4 tabs the old Expanded stretched the empty box to
-/// ~45% of the sidebar; the box is now capped at 30% of the screen
-/// height and the leftover space stays as plain slack below it (a
-/// Spacer), never inside the box. 30% leaves room for a few widgets
-/// (one widget row is ~52px) while keeping the tab list and the bottom
-/// project bar in their places on a phone screen.
+/// Default widget-area cap, as a fraction of the screen height. The
+/// live value is settings.widgetAreaMax (20-40%, changeable from the
+/// settings screen); this const is only the default.
 const double kWidgetAreaMaxFraction = 0.30;
 
 /// Capped widget-area height for a given content height: the content's
-/// own height, but never more than [kWidgetAreaMaxFraction] of the
-/// screen height. Pure, so tests can check the bound directly.
+/// own height, but never more than [maxFraction] of the screen height.
+/// Pure, so tests can check the bound directly.
 double cappedWidgetAreaHeight({
   required double contentHeight,
   required double screenHeight,
+  double maxFraction = kWidgetAreaMaxFraction,
 }) {
-  final cap = screenHeight * kWidgetAreaMaxFraction;
+  final cap = screenHeight * maxFraction;
   return contentHeight < cap ? contentHeight : cap;
 }
 
@@ -56,6 +55,8 @@ class TabRow extends StatelessWidget {
     required this.height,
     this.active = false,
     this.subCount = 0,
+    this.titleFontSize = 14,
+    this.metaFontSize = 11,
     this.onTap,
   });
 
@@ -65,6 +66,12 @@ class TabRow extends StatelessWidget {
   final double height;
   final bool active;
   final int subCount;
+
+  /// Title font size in sp (12-18, 1sp steps, from the settings screen).
+  final double titleFontSize;
+
+  /// Domain / state line font size in sp (10-16, 1sp steps).
+  final double metaFontSize;
   final VoidCallback? onTap;
 
   @override
@@ -105,8 +112,8 @@ class TabRow extends StatelessWidget {
                     title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 14,
+                    style: TextStyle(
+                      fontSize: titleFontSize,
                       color: VbColors.text,
                     ),
                   ),
@@ -114,8 +121,8 @@ class TabRow extends StatelessWidget {
                     stateLabel.isEmpty ? domain : '$domain ・ $stateLabel',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 11,
+                    style: TextStyle(
+                      fontSize: metaFontSize,
                       color: VbColors.muted,
                     ),
                   ),
@@ -165,10 +172,9 @@ class SidebarOverlay extends StatefulWidget {
     required this.onOpenProjectSheet,
     required this.agentJob,
     required this.onAddAgentWidget,
-    required this.listLength,
-    required this.rowHeight,
-    required this.onListLengthChanged,
-    required this.onRowHeightChanged,
+    required this.settings,
+    required this.onSettingsChanged,
+    required this.onOpenSettings,
     required this.history,
   });
 
@@ -182,10 +188,17 @@ class SidebarOverlay extends StatefulWidget {
   final VoidCallback onOpenProjectSheet;
   final AgentJob? agentJob;
   final VoidCallback onAddAgentWidget;
-  final int listLength;
-  final int rowHeight;
-  final ValueChanged<int> onListLengthChanged;
-  final ValueChanged<int> onRowHeightChanged;
+
+  /// All UI settings in one snapshot (list length, row height,
+  /// font sizes, widget-area cap and visibility, pill position).
+  final VbSettings settings;
+
+  /// Called with the new snapshot whenever a setting changes;
+  /// the owner persists it (and logs it for adb logcat).
+  final ValueChanged<VbSettings> onSettingsChanged;
+
+  /// Opens the dedicated settings screen.
+  final VoidCallback onOpenSettings;
   final List<String> history;
 
   @override
@@ -241,14 +254,15 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
     }
     final content = rows * rowHeight + headers * 28;
     final maxH =
-        kMaxTabRows[widget.listLength] * rowHeight + headers * 28;
+        VbSettings.maxTabRows[widget.settings.listLength] * rowHeight +
+            headers * 28;
     final h = content < maxH ? content : maxH;
     return h < rowHeight ? rowHeight : h;
   }
 
   @override
   Widget build(BuildContext context) {
-    final rowHeight = kRowHeights[widget.rowHeight];
+    final rowHeight = widget.settings.rowHeightPx;
     final pinned = widget.tabs.where((t) => t.pinned).toList();
     final today = widget.tabs.where((t) => !t.pinned).toList();
     final activeProject = widget.projects.firstWhere(
@@ -280,23 +294,25 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                     children: [
                       // Widget area: flexible top zone, user-chosen and
                       // empty by default (like the mock). It takes only
-                      // its content height, capped at 30% of the screen
-                      // height — with 4 tabs the old Expanded stretched
-                      // the empty box to ~45% of the sidebar. The slack
-                      // the tab list does not use stays as plain space
-                      // below (the Spacer), never inside the box, so the
-                      // tab list keeps its height and the project bar
-                      // stays at thumb reach. The scroll view keeps a
-                      // long tab list from overflowing when the flexible
-                      // share shrinks to nothing.
-                      Flexible(
-                        fit: FlexFit.loose,
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxHeight:
-                                MediaQuery.of(context).size.height *
-                                    kWidgetAreaMaxFraction,
-                          ),
+                      // its content height, capped at the settings
+                      // screen's fraction of the screen height, and
+                      // can be hidden entirely from the settings
+                      // screen. The slack the tab list does not use
+                      // stays as plain space below (the Spacer), never
+                      // inside the box, so the tab list keeps its
+                      // height and the project bar stays at thumb
+                      // reach. The scroll view keeps a long tab list
+                      // from overflowing when the flexible share
+                      // shrinks to nothing.
+                      if (widget.settings.widgetAreaVisible)
+                        Flexible(
+                          fit: FlexFit.loose,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight:
+                                  MediaQuery.of(context).size.height *
+                                      widget.settings.widgetAreaMax,
+                            ),
                           child: SingleChildScrollView(
                             child: Padding(
                               padding: const EdgeInsets.all(12),
@@ -353,14 +369,7 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                             IconButton(
                               icon: const Icon(Icons.settings, size: 20),
                               tooltip: '設定',
-                              onPressed: () => showTabSettingsSheet(
-                                context,
-                                listLength: widget.listLength,
-                                rowHeight: widget.rowHeight,
-                                onListLengthChanged:
-                                    widget.onListLengthChanged,
-                                onRowHeightChanged: widget.onRowHeightChanged,
-                              ),
+                              onPressed: widget.onOpenSettings,
                             ),
                             IconButton(
                               icon: const Icon(Icons.close, size: 20),
@@ -390,6 +399,10 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                                       subCount: t.subpages.length > 1
                                           ? t.subpages.length - 1
                                           : 0,
+                                      titleFontSize:
+                                          widget.settings.titleFontSize,
+                                      metaFontSize:
+                                          widget.settings.metaFontSize,
                                       onTap: () => widget.onSelectTab(t.id),
                                     ),
                                   const _SectionHeader(label: '今日'),
@@ -403,6 +416,10 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                                       subCount: t.subpages.length > 1
                                           ? t.subpages.length - 1
                                           : 0,
+                                      titleFontSize:
+                                          widget.settings.titleFontSize,
+                                      metaFontSize:
+                                          widget.settings.metaFontSize,
                                       onTap: () => widget.onSelectTab(t.id),
                                     ),
                                 ],
@@ -424,6 +441,10 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                                           height: rowHeight,
                                           active:
                                               i == _activeTab.activeSubpage,
+                                          titleFontSize: widget
+                                              .settings.titleFontSize,
+                                          metaFontSize:
+                                              widget.settings.metaFontSize,
                                           onTap: () {},
                                         ),
                                     ],
@@ -436,6 +457,10 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                                           domain: '',
                                           stateLabel: '',
                                           height: rowHeight,
+                                          titleFontSize: widget
+                                              .settings.titleFontSize,
+                                          metaFontSize:
+                                              widget.settings.metaFontSize,
                                         ),
                                     ],
                                   ),
@@ -449,6 +474,7 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                       // the sheet) and never appears here.
                       _ProjectBar(
                         project: activeProject,
+                        projectFontSize: widget.settings.projectFontSize,
                         onPickProject: () => showProjectPickerSheet(
                           context,
                           projects: widget.projects,
@@ -548,11 +574,15 @@ class _SectionHeader extends StatelessWidget {
 class _ProjectBar extends StatelessWidget {
   const _ProjectBar({
     required this.project,
+    required this.projectFontSize,
     required this.onPickProject,
     required this.onOpenProjectSheet,
   });
 
   final Project project;
+
+  /// Project-name font size in sp (12-18, 1sp steps, settings screen).
+  final double projectFontSize;
   final VoidCallback onPickProject;
   final VoidCallback onOpenProjectSheet;
 
@@ -584,8 +614,8 @@ class _ProjectBar extends StatelessWidget {
                 const SizedBox(width: 8),
                 Text(
                   project.name,
-                  style: const TextStyle(
-                    fontSize: 14,
+                  style: TextStyle(
+                    fontSize: projectFontSize,
                     fontWeight: FontWeight.bold,
                     color: VbColors.text,
                   ),
@@ -824,9 +854,11 @@ class _AddWidgetButton extends StatelessWidget {
   }
 }
 
-/// Settings sheet: tab-list vertical length and row height.
-/// Longer list shows more tab rows; the slack below the widget area
-/// flexes to fill the rest.
+/// Legacy quick settings sheet: tab-list vertical length and row
+/// height only. Kept for now, but the dedicated settings screen
+/// (SettingsScreen) is the canonical entry — the sidebar's settings
+/// button opens that screen, which covers everything here plus font
+/// sizes, the widget-area cap and visibility, and the pill reset.
 Future<void> showTabSettingsSheet(
   BuildContext context, {
   required int listLength,

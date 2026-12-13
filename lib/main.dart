@@ -1,19 +1,16 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'models.dart';
+import 'settings.dart';
 import 'webview_warm.dart';
 import 'widgets/pills.dart';
 import 'widgets/project_sheet.dart';
 import 'widgets/search_button.dart';
+import 'widgets/settings_screen.dart';
 import 'widgets/sidebar.dart';
-
-const _kListLengthKey = 'vb_list_length';
-const _kRowHeightKey = 'vb_row_height';
-const _kPillTopKey = 'vb_pill_top';
 
 final _warmPool = WebViewWarmPool();
 
@@ -70,11 +67,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   bool _sidebarOpen = false;
   AgentJob? _agentJob;
-  int _listLength = 1;
-  int _rowHeight = 1;
-  // -1 means "not loaded yet": the pill defaults to 56% of the screen
-  // height (thumb reach, like the mock) instead of a fixed 320px.
-  double _leftPillTop = -1;
+
+  /// Every UI setting in one snapshot. Loaded from SharedPreferences
+  /// at startup; every change is persisted (and logged for adb
+  /// logcat) through [VbSettingsStore.save].
+  VbSettings _settings = VbSettings.defaults;
 
   /// Only the active tab owns a WebViewController. Switching tabs drops
   /// the previous tab's controller — its platform view is disposed when
@@ -112,21 +109,17 @@ class _BrowserScreenState extends State<BrowserScreen> {
   }
 
   Future<void> _loadSettings() async {
-    final prefs = await SharedPreferences.getInstance();
-    setState(() {
-      _listLength = prefs.getInt(_kListLengthKey) ?? 1;
-      _rowHeight = prefs.getInt(_kRowHeightKey) ?? 1;
-      _leftPillTop = prefs.getDouble(_kPillTopKey) ?? -1;
-    });
+    final loaded = await VbSettingsStore.load();
+    if (!mounted) return;
+    setState(() => _settings = loaded);
   }
 
-  Future<void> _saveSettings() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_kListLengthKey, _listLength);
-    await prefs.setInt(_kRowHeightKey, _rowHeight);
-    if (_leftPillTop >= 0) {
-      await prefs.setDouble(_kPillTopKey, _leftPillTop);
-    }
+  /// Persists [next], logging one `VB_SETTINGS key=value` line per
+  /// changed key (visible in `adb logcat`), then applies it.
+  Future<void> _applySettings(VbSettings next) async {
+    await VbSettingsStore.save(next, _settings);
+    if (!mounted) return;
+    setState(() => _settings = next);
   }
 
   BrowserTab get _activeTab =>
@@ -264,10 +257,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
     // build only reads the field.
     final controller = _activeController;
     // Pill default: 56% of the screen height (thumb reach, like the
-    // mock); a dragged position is remembered in SharedPreferences.
-    final pillTop = _leftPillTop < 0
+    // mock); a dragged position is remembered in SharedPreferences
+    // (settings.pillTop, -1 means "not set").
+    final pillTop = _settings.pillTop < 0
         ? MediaQuery.of(context).size.height * 0.56
-        : _leftPillTop;
+        : _settings.pillTop;
     return Scaffold(
       body: Stack(
         children: [
@@ -291,10 +285,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
             onOpenSidebar: () => setState(() => _sidebarOpen = true),
             onSendShortcut: (shortcut) =>
                 _showSnack('$shortcut を送信しました（スタブ）'),
-            onMoved: (top) {
-              setState(() => _leftPillTop = top);
-              _saveSettings();
-            },
+            onMoved: (top) =>
+                _applySettings(_settings.copyWith(pillTop: top)),
           ),
           // Bottom-centre single pill: subpage switcher.
           Positioned(
@@ -355,15 +347,19 @@ class _BrowserScreenState extends State<BrowserScreen> {
                     _agentJob = AgentJob(label: '要約中…', progress: 0.62));
                 _showSnack('エージェントのウィジェットを追加しました');
               },
-              listLength: _listLength,
-              rowHeight: _rowHeight,
-              onListLengthChanged: (v) {
-                setState(() => _listLength = v);
-                _saveSettings();
-              },
-              onRowHeightChanged: (v) {
-                setState(() => _rowHeight = v);
-                _saveSettings();
+              settings: _settings,
+              onSettingsChanged: _applySettings,
+              onOpenSettings: () {
+                setState(() => _sidebarOpen = false);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) => SettingsScreen(
+                      settings: _settings,
+                      onSettingsChanged: _applySettings,
+                    ),
+                  ),
+                );
               },
               history: _history,
             ),

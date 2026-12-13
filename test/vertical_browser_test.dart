@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vertical_browser/main.dart';
+import 'package:vertical_browser/settings.dart';
+import 'package:vertical_browser/widgets/settings_screen.dart';
 import 'package:vertical_browser/widgets/sidebar.dart';
 
 void main() {
@@ -51,7 +53,7 @@ void main() {
     expect(find.text('Flutter documentation'), findsWidgets);
   });
 
-  testWidgets('settings sheet offers tab-list length presets',
+  testWidgets('settings button opens the settings screen',
       (WidgetTester tester) async {
     await pumpBrowser(tester);
     await tester.tap(find.byIcon(Icons.chevron_right).first);
@@ -60,10 +62,21 @@ void main() {
     await tester.tap(find.byIcon(Icons.settings));
     await tester.pumpAndSettle();
 
-    expect(find.text('タブ一覧の縦の長さ'), findsOneWidget);
+    // The dedicated settings screen is the canonical entry now.
+    expect(find.text('設定'), findsOneWidget);
+    expect(find.text('タブ一覧'), findsOneWidget);
+    expect(find.text('文字サイズ'), findsOneWidget);
     expect(find.text('短め'), findsOneWidget);
     expect(find.text('長め'), findsOneWidget);
     expect(find.text('行の高さ'), findsOneWidget);
+    // The screen is a ListView: lower sections are built only after
+    // scrolling them into view.
+    await tester.scrollUntilVisible(find.text('ウィジェット領域'), 500);
+    await tester.pumpAndSettle();
+    expect(find.text('ウィジェット領域'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('左ピル'), 500);
+    await tester.pumpAndSettle();
+    expect(find.text('左ピル'), findsOneWidget);
   });
 
   testWidgets('bottom slot switches the sidebar to history',
@@ -186,5 +199,132 @@ void main() {
     // The slack below the widget area is plain space, not a box.
     // (Another Spacer lives in the tab-list header row.)
     expect(find.byType(Spacer), findsWidgets);
+  });
+
+  testWidgets('settings screen title slider changes the preview size',
+      (WidgetTester tester) async {
+    VbSettings? captured;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsScreen(
+          settings: VbSettings.defaults,
+          onSettingsChanged: (s) => captured = s,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Sliders in screen order: row height, title, meta, project,
+    // widget-area cap. Drag the title slider right: 12-18sp, 1sp steps.
+    await tester.drag(find.byType(Slider).at(1), const Offset(200, 0));
+    await tester.pumpAndSettle();
+
+    expect(captured, isNotNull);
+    expect(captured!.titleFontSize, greaterThan(14));
+    expect(captured!.titleFontSize, lessThanOrEqualTo(18));
+    // The preview tab row follows the new size.
+    final preview = tester.widget<Text>(
+      find.descendant(
+        of: find.byKey(const ValueKey('fontPreview')),
+        matching: find.text('プレビュー — Zen Browser'),
+      ),
+    );
+    expect(preview.style!.fontSize, captured!.titleFontSize);
+  });
+
+  testWidgets('settings screen pill reset clears the saved position',
+      (WidgetTester tester) async {
+    VbSettings? captured;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsScreen(
+          settings: VbSettings.defaults.copyWith(pillTop: 200),
+          onSettingsChanged: (s) => captured = s,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(find.text('リセット'), 500);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('リセット'));
+    await tester.pumpAndSettle();
+
+    expect(captured, isNotNull);
+    expect(captured!.pillTop, -1);
+  });
+
+  testWidgets('settings screen widget-area switch hides the area',
+      (WidgetTester tester) async {
+    VbSettings? captured;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsScreen(
+          settings: VbSettings.defaults,
+          onSettingsChanged: (s) => captured = s,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(find.text('ウィジェット領域を表示する'), 500);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ウィジェット領域を表示する'));
+    await tester.pumpAndSettle();
+
+    expect(captured, isNotNull);
+    expect(captured!.widgetAreaVisible, isFalse);
+  });
+
+  test('settings store round-trips through SharedPreferences', () async {
+    final prefs = await SharedPreferences.getInstance();
+    const changed = VbSettings(
+      listLength: 0,
+      rowHeight: 2,
+      rowHeightPx: 60,
+      titleFontSize: 17,
+      metaFontSize: 12,
+      projectFontSize: 16,
+      widgetAreaMax: 0.40,
+      widgetAreaVisible: false,
+      pillTop: 300,
+    );
+    final written =
+        await VbSettingsStore.saveTo(prefs, changed, VbSettings.defaults);
+    expect(written, contains(VbSettingKeys.titleFontSize));
+    expect(written, contains(VbSettingKeys.widgetAreaMax));
+    expect(written, contains(VbSettingKeys.pillTop));
+
+    final loaded = VbSettingsStore.fromPrefs(prefs);
+    expect(loaded, changed);
+    // No-op save writes nothing.
+    final noChange =
+        await VbSettingsStore.saveTo(prefs, changed, changed);
+    expect(noChange, isEmpty);
+  });
+
+  test('settings store logs one VB_SETTINGS line per changed key',
+      () async {
+    final lines = <String>[];
+    final previousDebugPrint = debugPrint;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message != null) lines.add(message);
+    };
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await VbSettingsStore.saveTo(
+        prefs,
+        VbSettings.defaults.copyWith(titleFontSize: 16),
+        VbSettings.defaults,
+      );
+    } finally {
+      debugPrint = previousDebugPrint;
+    }
+    // Visible later with: adb logcat -s flutter | grep VB_SETTINGS
+    expect(
+      lines,
+      contains('VB_SETTINGS ${VbSettingKeys.titleFontSize}=16.0'),
+    );
+    expect(lines.length, 1);
   });
 }

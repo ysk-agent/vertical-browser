@@ -84,3 +84,43 @@ row per asset name, so the fixed name is what keeps the app to a
 single row; a versioned asset name (e.g. `vertical-browser-0.1.1.apk`)
 creates a second row. Do not delete old versioned assets until
 installs from them are confirmed complete.
+
+## Settings
+
+The sidebar's settings button opens a dedicated settings screen
+(`lib/widgets/settings_screen.dart`, model in `lib/settings.dart`).
+It covers, all live-applied:
+
+- Tab list: length presets short / standard / long (4 / 7 / 12 rows),
+  row height in 1px steps (40-64px, presets 44 / 52 / 60).
+- Font sizes in 1sp steps, with a live preview row: tab title
+  (12-18sp), domain / state line (10-16sp), project bar (12-18sp).
+- Widget area: show / hide, and height cap in 1% steps (20-40% of
+  the screen height; default 30%).
+- Left pill: reset the dragged position to the default (56% of the
+  screen height). "Reset all" restores every setting to its default.
+
+Settings live in SharedPreferences under plain `vb_` key names
+(`vb_list_length`, `vb_row_height`, `vb_row_height_px`,
+`vb_title_font_size`, `vb_meta_font_size`, `vb_project_font_size`,
+`vb_widget_area_max`, `vb_widget_area_visible`, `vb_pill_top`).
+Every change prints one line per changed key with `debugPrint`:
+
+```
+VB_SETTINGS vb_title_font_size=16.0
+```
+
+Verify a change later with adb, no screenshot needed:
+
+```
+adb logcat -s flutter | grep VB_SETTINGS
+```
+
+The settings screen also has a "現在の設定をログに出力" button that
+prints the whole current configuration at once. The preference file
+itself can be dumped on a debuggable build:
+
+```
+adb shell run-as dev.moriya.verticalbrowser cat \
+  shared_prefs/dev.moriya.verticalbrowser.xml
+```
