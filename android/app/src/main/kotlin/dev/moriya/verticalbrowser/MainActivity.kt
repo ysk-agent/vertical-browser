@@ -136,8 +136,18 @@ class MainActivity : FlutterActivity() {
         val action = ev.actionMasked
         if (action == MotionEvent.ACTION_DOWN) {
             val index = ev.actionIndex
+            // MotionEvent coordinates are physical pixels, but the
+            // overlay rects Dart reports are logical pixels
+            // (Flutter's coordinate space). Divide by the display
+            // density to compare like with like — without this a
+            // tap on a small overlay (e.g. the 56px search button)
+            // misses its rect and falls through to the WebView.
+            val density = resources.displayMetrics.density
             activeTouchTarget =
-                if (shouldRouteToFlutter(ev.getX(index), ev.getY(index))) {
+                if (shouldRouteToFlutter(
+                        ev.getX(index) / density,
+                        ev.getY(index) / density,
+                    )) {
                     TouchTarget.FLUTTER
                 } else {
                     TouchTarget.WEBVIEW
@@ -307,7 +317,8 @@ class MainActivity : FlutterActivity() {
                         Rect(left, top, right, bottom)
                     } ?: emptyList()
                     Log.i(TAG, "touch regions: all=$flutterHandlesAllTouches " +
-                        "rects=${flutterTouchRects.size}")
+                        "density=${resources.displayMetrics.density} " +
+                        "rects=$flutterTouchRects")
                     result.success(null)
                 }
                 "destroy" -> {
