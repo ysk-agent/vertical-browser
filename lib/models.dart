@@ -1,0 +1,150 @@
+// Data models for the vertical browser v0.
+//
+// Structure (decided 2026-12-13):
+// - Project holds references and goals. Workspace is a directory
+//   structure kept behind the UI; Tasks are also behind the UI.
+// - A Tab is NOT inside a Task. Tabs live directly under a Project.
+// - The agent is not an information unit; it is always an executor,
+//   shown only as a display-only widget.
+
+enum TabState { loading, loaded, unread }
+
+class SubPage {
+  SubPage({required this.id, required this.title, required this.url});
+
+  final String id;
+  final String title;
+  final String url;
+}
+
+class BrowserTab {
+  BrowserTab({
+    required this.id,
+    required this.title,
+    required this.url,
+    this.pinned = false,
+    this.state = TabState.loaded,
+    List<SubPage>? subpages,
+    this.activeSubpage = 0,
+  }) : subpages =
+           subpages ?? [SubPage(id: 'main', title: 'メイン', url: url)];
+
+  final String id;
+  String title;
+  final String url;
+  final bool pinned;
+  TabState state;
+  final List<SubPage> subpages;
+  int activeSubpage;
+
+  String get domain {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.host.isEmpty) return url;
+    return uri.host.replaceFirst('www.', '');
+  }
+
+  String get activeUrl => subpages[activeSubpage].url;
+
+  String get activeTitle =>
+      activeSubpage == 0 ? title : subpages[activeSubpage].title;
+}
+
+class Project {
+  Project({
+    required this.id,
+    required this.name,
+    required this.colorValue,
+    required this.references,
+    required this.goals,
+    required this.workspacePath,
+  });
+
+  final String id;
+  final String name;
+  final int colorValue;
+  final List<String> references;
+  final List<String> goals;
+
+  /// Physical storage place (a directory). Hidden from the frontend;
+  /// shown only as a path inside the project detail sheet.
+  final String workspacePath;
+}
+
+class AgentJob {
+  AgentJob({required this.label, required this.progress});
+
+  final String label;
+  final double progress;
+}
+
+/// Seed data matching the mock (zong-xing-burauza-motuku-v2).
+List<Project> seedProjects() => [
+      Project(
+        id: 'browser',
+        name: '縦型ブラウザ',
+        // Neutral silver (#DEDBD2): the default project colour, never blue.
+        colorValue: 0xFFDEDBD2,
+        references: ['vault/browser/vertical-browser.md', 'docs/ux-notes.md'],
+        goals: ['v0 を実機で動かす', 'タブ操作を片手で完結させる'],
+        workspacePath: 'vault/browser/vertical-browser',
+      ),
+      Project(
+        id: 'work',
+        name: '仕事',
+        colorValue: 0xFF8A8580,
+        references: ['vault/work/inbox.md'],
+        goals: ['調査タブをためない'],
+        workspacePath: 'vault/work',
+      ),
+      Project(
+        id: 'personal',
+        name: '個人',
+        colorValue: 0xFF6B6862,
+        references: [],
+        goals: [],
+        workspacePath: 'vault/personal',
+      ),
+    ];
+
+List<BrowserTab> seedTabs() => [
+      BrowserTab(
+        id: 'zen',
+        title: 'Zen Browser',
+        url: 'https://zen-browser.app',
+        pinned: true,
+        subpages: [
+          SubPage(id: 'main', title: 'メイン', url: 'https://zen-browser.app'),
+          SubPage(
+              id: 'md',
+              title: '要約 MD',
+              url: 'https://zen-browser.app/download'),
+          SubPage(
+              id: 'rel',
+              title: '関連',
+              url: 'https://zen-browser.app/features'),
+        ],
+      ),
+      BrowserTab(
+        id: 'flutter',
+        title: 'Flutter documentation',
+        url: 'https://docs.flutter.dev',
+        state: TabState.unread,
+      ),
+      BrowserTab(
+        id: 'github',
+        title: 'vertical-browser',
+        url: 'https://github.com/ysk-agent/vertical-browser',
+      ),
+      BrowserTab(
+        id: 'muse',
+        title: 'Muse',
+        url: 'https://muse.ai',
+        state: TabState.loading,
+      ),
+    ];
+
+List<String> seedHistory() => [
+      'Zen Browser — 閉じたタブ',
+      'Flutter documentation — 閉じたタブ',
+      'Muse — 閉じたタブ',
+    ];
