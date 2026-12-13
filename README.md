@@ -58,4 +58,4 @@ pinned key. Without `key.properties`, local builds fall back to debug
 keys.
 
 Signing certificate SHA-256:
-`49bbc072c075cbd051da8c3ab4cb526162257b5430bceaa531b0629a5e5191f5`
+`39347ff964095a3e9ec14e02037c85dd4dbe979a1901b4ce5f7b45f09a47684d`
