@@ -234,7 +234,17 @@ class _LeftPillState extends State<LeftPill> {
     widget.onDrawerChanged?.call(false);
   }
 
-  double _clampTop(double top) => top.clamp(70, _screenHeight - 70);
+  // On the first frame after a cold start the window may not be
+  // laid out yet, so MediaQuery height can be tiny (0 with a
+  // translucent window, where the FlutterView is a TextureView) and
+  // clamp(70, height - 70) would throw because the upper bound is
+  // below the lower one. Pin to the lower bound until the window
+  // reports its real size; the next rebuild fixes the position.
+  double _clampTop(double top) {
+    final max = _screenHeight - 70;
+    if (max <= 70) return 70;
+    return top.clamp(70, max);
+  }
 
   void _onPointerDown(PointerDownEvent e) {
     _longPressTimer?.cancel();

@@ -306,7 +306,7 @@ class MainActivity : FlutterActivity() {
                         val bottom = (nums[3] as? Number)?.toInt() ?: return@mapNotNull null
                         Rect(left, top, right, bottom)
                     } ?: emptyList()
-                    Log.d(TAG, "touch regions: all=$flutterHandlesAllTouches " +
+                    Log.i(TAG, "touch regions: all=$flutterHandlesAllTouches " +
                         "rects=${flutterTouchRects.size}")
                     result.success(null)
                 }
@@ -382,7 +382,7 @@ class MainActivity : FlutterActivity() {
             }
         }
         nativeWebView = webView
-        Log.d(TAG, "native WebView created")
+        Log.i(TAG, "native WebView created")
     }
 
     /// Adds the native WebView to the content view at index 0, so it
@@ -400,7 +400,7 @@ class MainActivity : FlutterActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
-        Log.d(TAG, "native WebView attached behind FlutterView")
+        Log.i(TAG, "native WebView attached behind FlutterView")
     }
 
     private fun destroyNativeWebView() {
@@ -408,6 +408,6 @@ class MainActivity : FlutterActivity() {
         nativeWebView = null
         (webView.parent as? ViewGroup)?.removeView(webView)
         webView.destroy()
-        Log.d(TAG, "native WebView destroyed")
+        Log.i(TAG, "native WebView destroyed")
     }
 }
