@@ -561,18 +561,33 @@ class _SidebarOverlayState extends State<SidebarOverlay>
                 child: Container(color: Colors.black54),
               ),
             ),
-            // Panel, following the finger while swiping left.
+            // Panel, following the finger while swiping left. The
+            // panel content is the AnimatedBuilder's child, so it is
+            // built once and cached: the slide only moves the layer
+            // instead of rebuilding the whole tab list every frame.
             Transform.translate(
               offset: Offset(slideDx, 0),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: GestureDetector(
-                  onHorizontalDragUpdate: _onDragUpdate,
-                  onHorizontalDragEnd: _onDragEnd,
-                  child: Container(
-                    width: panelWidth,
-                height: double.infinity,
-                color: VbColors.background,
+              child: child,
+            ),
+          ],
+        );
+      },
+      // The panel content, cached across animation ticks and
+      // rasterized once into its own layer (RepaintBoundary), so
+      // the slide is a cheap layer transform on the GPU instead
+      // of a full re-raster of the tab list every frame. The drag
+      // recognizer lives here (inside the cached child) so the
+      // panel still follows the finger while swiping.
+      child: RepaintBoundary(
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: GestureDetector(
+            onHorizontalDragUpdate: _onDragUpdate,
+            onHorizontalDragEnd: _onDragEnd,
+            child: Container(
+              width: panelWidth,
+              height: double.infinity,
+              color: VbColors.background,
                 child: SafeArea(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -886,10 +901,7 @@ class _SidebarOverlayState extends State<SidebarOverlay>
             ),
           ),
         ),
-      ],
     );
-  },
-);
   }
 }
 
