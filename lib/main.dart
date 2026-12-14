@@ -394,9 +394,17 @@ class _BrowserScreenState extends State<BrowserScreen> {
         _activeTab.activeUrl != url) {
       return;
     }
-    // Same URL already loading/loaded in this tab's WebView (e.g.
-    // a rebuild re-ran _ensureWebView): nothing to do.
-    if (_loadedUrls[tabId] == url) return;
+    // No `_loadedUrls` shortcut here: showTab returning false means
+    // this tab's WebView is NOT currently showing this URL — its
+    // WebView was evicted from the pool, or its URL string differs
+    // from the model (Chromium normalizes it: a raw `q=ぴっざ` in
+    // the model vs the percent-encoded URL the WebView reports).
+    // Returning early on `_loadedUrls[tabId] == url` left the tab
+    // with no visible WebView at all: the pill showed the new tab
+    // while the previous tab's page stayed on screen (v0.1.16,
+    // search -> Muse -> search). Kotlin's loadUrl always shows the
+    // tab's WebView and only reloads when its URL actually differs,
+    // so falling through is safe and is the recovery for both cases.
     _loadedUrls[tabId] = url;
     _titleFetch.reset();
     await _nativeWebView.loadUrl(tabId, url);

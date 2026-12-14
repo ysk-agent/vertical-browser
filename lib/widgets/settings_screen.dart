@@ -57,17 +57,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         padding: const EdgeInsets.all(16),
         children: [
           _sectionTitle('タブ一覧'),
-          _presetRow(
-            label: '縦の長さ',
-            labels: const ['短め', '標準', '長め'],
-            selected: _s.listLength,
-            onSelected: (i) => _update(_s.copyWith(listLength: i)),
-          ),
-          Text(
-            '表示件数の目安: 約${VbSettings.maxTabRows[_s.listLength]}件',
-            style: const TextStyle(color: VbColors.muted, fontSize: 12),
-          ),
-          const SizedBox(height: 4),
           const Text(
             'タブを右へスワイプすると削除できます。削除したタブは「履歴」からタップで復元できます。右スワイプは一般的な慣習とは違いますが、スマホでは片手で届く削除方法として採用しています。',
             style: TextStyle(color: VbColors.muted, fontSize: 12),

@@ -20,15 +20,11 @@ class VbColors {
 /// (44 / 52 / 60); the exact height is settings.rowHeightPx and can
 /// be fine-tuned 1px at a time from the settings screen.
 ///
-/// Max visible tab rows per list-length setting (短め / 標準 / 長め).
-/// The setting caps the tab list itself: the lower limit used to be
-/// ~7 rows and the list still filled the whole sidebar because it was
-/// an Expanded; now 短め really shows at most 4 rows.
-const List<int> kMaxTabRows = [4, 7, 12];
-
-/// Default widget-area cap, as a fraction of the screen height. The
-/// live value is settings.widgetAreaMax (20-40%, changeable from the
-/// settings screen); this const is only the default.
+/// The tab list no longer has a length cap (v0.1.17): it fills the
+/// available space between the tab header and the project bar, so
+/// every tab up to the screen height is visible without scrolling.
+/// The old list-length setting (短め / 標準 / 長め, 4 / 7 / 12 rows)
+/// is retired.
 const double kWidgetAreaMaxFraction = 0.30;
 
 /// Capped widget-area height for a given content height: the content's
@@ -620,37 +616,6 @@ class SidebarOverlayState extends State<SidebarOverlay>
     }
   }
 
-  /// Height of the tab list: content height capped by the list-length
-  /// setting, so the setting really changes how many rows show
-  /// (short: at most 4 rows, standard: 7, long: 12).
-  double _tabListHeight(
-      double rowHeight, List<BrowserTab> pinned, List<BrowserTab> today) {
-    final int rows;
-    final int headers;
-    if (_slotIndex == 0) {
-      rows = widget.tabs.length;
-      headers = (pinned.isNotEmpty ? 1 : 0) + 1;
-    } else if (_slotIndex == 1) {
-      // Child slot lists subpages only: the main page is the tab
-      // itself (shown in the 本体 slot and as the pill), so listing
-      // it here as "メイン" made a search result sitting in the tab
-      // look like it was a child page.
-      rows = _activeTab.subpages.length - 1 < 0
-          ? 0
-          : _activeTab.subpages.length - 1;
-      headers = 0;
-    } else {
-      rows = widget.history.length;
-      headers = 0;
-    }
-    final content = rows * rowHeight + headers * 28;
-    final maxH =
-        VbSettings.maxTabRows[widget.settings.listLength] * rowHeight +
-            headers * 28;
-    final h = content < maxH ? content : maxH;
-    return h < rowHeight ? rowHeight : h;
-  }
-
   @override
   Widget build(BuildContext context) {
     final rowHeight = widget.settings.rowHeightPx;
@@ -727,11 +692,12 @@ class SidebarOverlayState extends State<SidebarOverlay>
                       // redundant: the grid button at the bottom
                       // already opens the widget picker. The area can
                       // still be hidden entirely from the settings
-                      // screen. The slack the tab list does not use
-                      // now sits below the list (the Spacer after it),
-                      // never between the widget area and the tabs, so
-                      // the widget area, tab header, and tab rows form
-                      // one contiguous block at the top, like the mock.
+                      // screen. The tab list below it is an Expanded
+                      // that fills the space down to the project bar,
+                      // so the widget area, tab header, and tab rows
+                      // form one contiguous block at the top, like the
+                      // mock, and a fresh tab is never hidden below
+                      // the fold while blank space sits underneath.
                       if (widget.settings.widgetAreaVisible)
                         Flexible(
                           fit: FlexFit.loose,
@@ -832,13 +798,21 @@ class SidebarOverlayState extends State<SidebarOverlay>
                             ),
                           ),
                         ),
-                      // Tab list: height is content height capped by
-                      // the list-length setting, never an Expanded that
-                      // fills the whole sidebar with empty space.
-                      SizedBox(
-                        height: _tabListHeight(rowHeight, pinned, today),
+                      // Tab list: an Expanded that fills the space
+                      // between the header and the project bar. Rows
+                      // never stretch — with few tabs the empty space
+                      // stays inside the scrollable list region,
+                      // where it reads as list padding — and the list
+                      // scrolls only when there are more tabs than
+                      // fit on screen. The old fixed-height SizedBox
+                      // capped the list at 4/7/12 rows and left the
+                      // rest as a blank Spacer below it, hiding a
+                      // fresh tab below the fold while blank space
+                      // sat underneath; that cap is gone in v0.1.17.
+                      Expanded(
                         child: _slotIndex == 0
                             ? ListView(
+                                key: const ValueKey('tabList'),
                                 children: [
                                   if (pinned.isNotEmpty)
                                     const _SectionHeader(label: 'ピン留め'),
@@ -895,6 +869,7 @@ class SidebarOverlayState extends State<SidebarOverlay>
                               )
                             : _slotIndex == 1
                                 ? ListView(
+                                    key: const ValueKey('tabList'),
                                     children: [
                                       if (_activeTab.subpages.length <= 1)
                                         const Padding(
@@ -934,6 +909,7 @@ class SidebarOverlayState extends State<SidebarOverlay>
                                     ],
                                   )
                                 : ListView(
+                                    key: const ValueKey('tabList'),
                                     children: [
                                       for (final h in widget.history)
                                         TabRow(
@@ -958,16 +934,6 @@ class SidebarOverlayState extends State<SidebarOverlay>
                                     ],
                                   ),
                       ),
-                      // Slack: the space the tab list does not use. It
-                      // sits below the last tab row, inside the list
-                      // region, where empty list space is expected —
-                      // never between the widget area and the tab list,
-                      // where it read as a hole in the middle of the
-                      // sidebar. The tab list itself keeps its content
-                      // height (rows never stretch; the 4/7/12 cap
-                      // still applies), so the blank is list padding,
-                      // not stretched rows.
-                      const Spacer(),
                       // Project bar at thumb reach, just above the
                       // bottom slots: the mock's project bar moved down,
                       // because the top chips were unreachable with one
@@ -976,6 +942,7 @@ class SidebarOverlayState extends State<SidebarOverlay>
                       // Workspace stays behind the UI (path only, in
                       // the sheet) and never appears here.
                       _ProjectBar(
+                        key: const ValueKey('projectBar'),
                         project: activeProject,
                         projectFontSize: widget.settings.projectFontSize,
                         onPickProject: () => showProjectPickerSheet(
@@ -1075,6 +1042,7 @@ class _SectionHeader extends StatelessWidget {
 /// project, the chips open the detail sheet.
 class _ProjectBar extends StatelessWidget {
   const _ProjectBar({
+    super.key,
     required this.project,
     required this.projectFontSize,
     required this.onPickProject,
@@ -1356,102 +1324,3 @@ class _AddWidgetButton extends StatelessWidget {
   }
 }
 
-/// Legacy quick settings sheet: tab-list vertical length and row
-/// height only. Kept for now, but the dedicated settings screen
-/// (SettingsScreen) is the canonical entry — the sidebar's settings
-/// button opens that screen, which covers everything here plus font
-/// sizes, the widget-area cap and visibility, and the pill reset.
-Future<void> showTabSettingsSheet(
-  BuildContext context, {
-  required int listLength,
-  required int rowHeight,
-  required ValueChanged<int> onListLengthChanged,
-  required ValueChanged<int> onRowHeightChanged,
-}) {
-  const lengthLabels = ['短め', '標準', '長め'];
-  const rowLabels = ['コンパクト', '標準', 'ゆったり'];
-  // Local sheet state: the builder closes over the parameters, which
-  // never change after the sheet opens, so the sheet must track the
-  // current selection itself (otherwise tapping a preset updates the
-  // setting but the sheet keeps showing the old value).
-  var currentLength = listLength;
-  var currentRowHeight = rowHeight;
-  return showModalBottomSheet<void>(
-    context: context,
-    builder: (context) => StatefulBuilder(
-      builder: (context, setSheetState) => Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'タブ一覧の縦の長さ',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              children: List.generate(3, (i) {
-                return ChoiceChip(
-                  label: Text(lengthLabels[i]),
-                  selected: currentLength == i,
-                  onSelected: (_) {
-                    onListLengthChanged(i);
-                    setSheetState(() => currentLength = i);
-                  },
-                );
-              }),
-            ),
-            Slider(
-              value: currentLength.toDouble(),
-              min: 0,
-              max: 2,
-              divisions: 2,
-              label: lengthLabels[currentLength],
-              onChanged: (v) {
-                onListLengthChanged(v.round());
-                setSheetState(() => currentLength = v.round());
-              },
-            ),
-            Text(
-              '表示件数の目安: 約${[4, 7, 12][currentLength]}件',
-              style: const TextStyle(color: VbColors.muted, fontSize: 12),
-            ),
-            const SizedBox(height: 16),
-            const Text(
-              '行の高さ',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              children: List.generate(3, (i) {
-                return ChoiceChip(
-                  label: Text(rowLabels[i]),
-                  selected: currentRowHeight == i,
-                  onSelected: (_) {
-                    onRowHeightChanged(i);
-                    setSheetState(() => currentRowHeight = i);
-                  },
-                );
-              }),
-            ),
-            Slider(
-              value: currentRowHeight.toDouble(),
-              min: 0,
-              max: 2,
-              divisions: 2,
-              label: rowLabels[currentRowHeight],
-              onChanged: (v) {
-                onRowHeightChanged(v.round());
-                setSheetState(() => currentRowHeight = v.round());
-              },
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-    ),
-  );
-}

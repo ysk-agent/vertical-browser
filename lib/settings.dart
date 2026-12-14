@@ -17,10 +17,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 ///       the same key names and values).
 ///
 /// Keys are prefixed `vb_` and keep the names they had in v0.1.1-0.1.3
-/// where they already existed (vb_list_length, vb_row_height,
-/// vb_pill_top), so an upgrade keeps the user's settings.
+/// where they already existed (vb_row_height, vb_pill_top), so an
+/// upgrade keeps the user's settings. `vb_list_length` is retired
+/// in v0.1.17 (the tab list now fills the available space instead
+/// of being capped at 4/7/12 rows): a stale value left on the
+/// device is never read again and is harmless.
 class VbSettingKeys {
-  static const listLength = 'vb_list_length';
   static const rowHeight = 'vb_row_height';
   static const rowHeightPx = 'vb_row_height_px';
   static const titleFontSize = 'vb_title_font_size';
@@ -37,7 +39,6 @@ class VbSettingKeys {
 /// to [VbSettingsStore.save], which persists the diff and logs it.
 class VbSettings {
   const VbSettings({
-    required this.listLength,
     required this.rowHeight,
     required this.rowHeightPx,
     required this.titleFontSize,
@@ -48,9 +49,6 @@ class VbSettings {
     required this.pillTop,
     required this.deleteHintShown,
   });
-
-  /// Preset index for the tab-list length: 0 short, 1 standard, 2 long.
-  final int listLength;
 
   /// Preset index for the row height: 0 compact, 1 standard, 2 roomy.
   /// The preset is a shortcut; the exact height is [rowHeightPx].
@@ -87,7 +85,6 @@ class VbSettings {
   final bool deleteHintShown;
 
   static const defaults = VbSettings(
-    listLength: 1,
     rowHeight: 1,
     rowHeightPx: 52,
     titleFontSize: 14,
@@ -99,15 +96,10 @@ class VbSettings {
     deleteHintShown: false,
   );
 
-  /// Max visible tab rows per list-length preset (short / standard /
-  /// long), matching the settings screen labels.
-  static const maxTabRows = [4, 7, 12];
-
   /// Row-height preset values in logical pixels.
   static const rowHeightPresets = [44.0, 52.0, 60.0];
 
   VbSettings copyWith({
-    int? listLength,
     int? rowHeight,
     double? rowHeightPx,
     double? titleFontSize,
@@ -119,7 +111,6 @@ class VbSettings {
     bool? deleteHintShown,
   }) {
     return VbSettings(
-      listLength: listLength ?? this.listLength,
       rowHeight: rowHeight ?? this.rowHeight,
       rowHeightPx: rowHeightPx ?? this.rowHeightPx,
       titleFontSize: titleFontSize ?? this.titleFontSize,
@@ -135,7 +126,6 @@ class VbSettings {
   /// The exact settings as key/value pairs, in the same order the
   /// settings screen shows them. Used for logging and for tests.
   Map<String, Object> toMap() => {
-        VbSettingKeys.listLength: listLength,
         VbSettingKeys.rowHeight: rowHeight,
         VbSettingKeys.rowHeightPx: rowHeightPx,
         VbSettingKeys.titleFontSize: titleFontSize,
@@ -150,7 +140,6 @@ class VbSettings {
   @override
   bool operator ==(Object other) =>
       other is VbSettings &&
-      other.listLength == listLength &&
       other.rowHeight == rowHeight &&
       other.rowHeightPx == rowHeightPx &&
       other.titleFontSize == titleFontSize &&
@@ -163,7 +152,6 @@ class VbSettings {
 
   @override
   int get hashCode => Object.hash(
-        listLength,
         rowHeight,
         rowHeightPx,
         titleFontSize,
@@ -199,7 +187,6 @@ class VbSettingsStore {
   static VbSettings _fromPrefs(SharedPreferences prefs) {
     final d = VbSettings.defaults;
     return VbSettings(
-      listLength: prefs.getInt(VbSettingKeys.listLength) ?? d.listLength,
       rowHeight: prefs.getInt(VbSettingKeys.rowHeight) ?? d.rowHeight,
       rowHeightPx:
           prefs.getDouble(VbSettingKeys.rowHeightPx) ?? d.rowHeightPx,

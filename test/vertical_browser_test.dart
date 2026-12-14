@@ -9,6 +9,7 @@ import 'package:vertical_browser/models.dart';
 import 'package:vertical_browser/native_webview.dart';
 import 'package:vertical_browser/search.dart';
 import 'package:vertical_browser/settings.dart';
+import 'package:vertical_browser/tab_store.dart';
 import 'package:vertical_browser/widgets/pills.dart';
 import 'package:vertical_browser/widgets/search_button.dart';
 import 'package:vertical_browser/widgets/settings_screen.dart';
@@ -92,7 +93,8 @@ void main() {
     expect(find.text('検索: Zen Browser'), findsWidgets);
 
     // In Today the search tab is the first row, above the older
-    // tabs — visible even with the 4-row list-length setting.
+    // tabs — visible at once, since new tabs open at the top and
+    // the list fills the space to the project bar.
     await tester.tap(find.byIcon(Icons.chevron_right).first);
     await tester.pumpAndSettle();
     final searchTop =
@@ -291,6 +293,144 @@ void main() {
     final zenShows =
         calls.where((c) => c.startsWith('showTab|zen|')).toList();
     expect(zenShows.last, 'showTab|zen|https://zen-browser.app/download');
+  });
+
+  testWidgets('switching back shows the tab even when showTab misses',
+      (WidgetTester tester) async {
+    // Regression for the v0.1.16 video: search -> Muse -> search
+    // left the Muse page on screen while the pill showed the search
+    // tab. Kotlin showTab misses whenever the pooled WebView's URL
+    // string differs from the model (Chromium normalizes it) or the
+    // WebView was evicted from the pool — and the old
+    // `_loadedUrls[tabId] == url` shortcut then returned early
+    // without calling loadUrl, so the tab had no visible WebView.
+    // The switch back must fall through to loadUrl.
+    final calls = <String>[];
+    mockWebView((call) async {
+      final args = call.arguments as Map?;
+      final tabId = args?['tabId'] as String? ?? '';
+      final url = args?['url'] as String? ?? '';
+      if (call.method == 'showTab') {
+        calls.add('showTab|$tabId|$url');
+        return false;
+      }
+      if (call.method == 'loadUrl') {
+        calls.add('loadUrl|$tabId|$url');
+        return null;
+      }
+      if (call.method == 'canGoBack') return false;
+      return null;
+    });
+
+    await tester.pumpWidget(
+      const MaterialApp(home: BrowserScreen(enableWebView: true)),
+    );
+    await tester.pumpAndSettle();
+    // Initial load of the Zen tab.
+    expect(calls, contains('loadUrl|zen|https://zen-browser.app'));
+
+    // Switch away and back: showTab misses again, but the tab must
+    // still be shown via loadUrl — not silently left on the old page.
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Flutter documentation'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Zen Browser'));
+    await tester.pumpAndSettle();
+
+    final zenLoads = calls
+        .where((c) => c == 'loadUrl|zen|https://zen-browser.app')
+        .length;
+    expect(zenLoads, 2);
+  });
+
+  testWidgets('stored tabs restore on startup instead of seeds',
+      (WidgetTester tester) async {
+    // Simulate a previous run: tabs were persisted, then the app
+    // restarts (a fresh BrowserScreen on the same preferences).
+    final prefs = await SharedPreferences.getInstance();
+    final stored = [
+      BrowserTab(
+        id: 'kept',
+        title: 'Kept Tab',
+        url: 'https://example.com/kept',
+        pinned: true,
+      ),
+      BrowserTab(
+        id: 'search',
+        title: '検索: 猫',
+        url: 'https://www.google.com/search?q=猫',
+        searchQuery: '猫',
+      ),
+    ];
+    await TabStore.saveTo(prefs, stored, 'search');
+
+    await pumpBrowser(tester);
+
+    // The stored tabs live in the sidebar list: open it before
+    // asserting. (Only the active tab's title shows in the pill
+    // while the sidebar is closed, so 'Kept Tab' is not in the
+    // tree until the sidebar opens.)
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Kept Tab'), findsWidgets);
+    expect(find.text('検索: 猫'), findsWidgets);
+    expect(find.text('Zen Browser'), findsNothing);
+    expect(find.text('Flutter documentation'), findsNothing);
+  });
+
+  testWidgets('stored active tab id wins; unknown id falls back to first',
+      (WidgetTester tester) async {
+    final prefs = await SharedPreferences.getInstance();
+    await TabStore.saveTo(
+      prefs,
+      [
+        BrowserTab(
+          id: 'a',
+          title: 'Tab A',
+          url: 'https://a.example.com',
+        ),
+        BrowserTab(
+          id: 'b',
+          title: 'Tab B',
+          url: 'https://b.example.com',
+        ),
+      ],
+      'gone', // Stored id no longer in the list.
+    );
+
+    await pumpBrowser(tester);
+
+    // First stored tab is active: its title is the placeholder.
+    expect(find.text('Tab A'), findsWidgets);
+    expect(find.text('Tab B'), findsNothing);
+  });
+
+  testWidgets('deleting a tab persists the shorter list',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    await tester.drag(
+      find.text('Flutter documentation'),
+      const Offset(200, 0),
+    );
+    await tester.pumpAndSettle();
+
+    // The store now holds 3 tabs, without Flutter documentation.
+    final prefs = await SharedPreferences.getInstance();
+    final stored = TabStore.loadFrom(prefs);
+    expect(stored, isNotNull);
+    expect(stored!.tabs.length, 3);
+    expect(
+      stored.tabs.map((t) => t.id),
+      containsAll(['zen', 'github', 'muse']),
+    );
+    expect(stored.tabs.map((t) => t.id), isNot(contains('flutter')));
   });
 
   testWidgets('back gesture closes the sidebar instead of the app',
@@ -541,11 +681,11 @@ void main() {
     await tester.pumpAndSettle();
 
     // The dedicated settings screen is the canonical entry now.
+    // (The old tab-list length preset 短め/標準/長め is retired in
+    // v0.1.17: the list fills the available space instead.)
     expect(find.text('設定'), findsOneWidget);
     expect(find.text('タブ一覧'), findsOneWidget);
     expect(find.text('文字サイズ'), findsOneWidget);
-    expect(find.text('短め'), findsOneWidget);
-    expect(find.text('長め'), findsOneWidget);
     expect(find.text('行の高さ'), findsOneWidget);
     // The screen is a ListView: lower sections are built only after
     // scrolling them into view.
@@ -599,21 +739,6 @@ void main() {
 
     // Zen tab has 3 subpages -> "サブ 2".
     expect(find.text('サブ 2'), findsOneWidget);
-  });
-
-  testWidgets('short list setting caps the shown count at about 4',
-      (WidgetTester tester) async {
-    await pumpBrowser(tester);
-    await tester.tap(find.byIcon(Icons.chevron_right).first);
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.byIcon(Icons.settings));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('短め'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('表示件数の目安: 約4件'), findsOneWidget);
   });
 
   testWidgets('project bar name opens the project picker',
@@ -692,23 +817,110 @@ void main() {
     // tab header, and tab rows must form one contiguous block.
     // Before the fix the Spacer between them left a ~29% (~174px)
     // blank band here.
+    //
+    // Measure the header row's top edge, not the settings icon's:
+    // the 20px icon is centred in its 48px IconButton, so the
+    // icon's top sits 14px below the row's top — measuring the icon
+    // reported a phantom 14px gap that was never there.
     final areaBottom = tester
         .getBottomLeft(find.byKey(const ValueKey('widgetArea')))
         .dy;
-    final headerTop =
-        tester.getTopLeft(find.byIcon(Icons.settings)).dy;
-    expect(headerTop - areaBottom, lessThan(10));
-
-    // The slack lives below the last tab row, above the project bar:
-    // empty list space, not a hole in the middle of the sidebar.
-    final lastRowBottom = tester
-        .getBottomLeft(find.descendant(
-          of: find.byType(SidebarOverlay),
-          matching: find.text('Muse'),
+    final headerTop = tester
+        .getTopLeft(find.ancestor(
+          of: find.byIcon(Icons.settings),
+          matching: find.byType(IconButton),
         ))
         .dy;
-    final projectBarTop = tester.getTopLeft(find.text('参照 2')).dy;
-    expect(projectBarTop - lastRowBottom, greaterThan(20));
+    expect(headerTop - areaBottom, lessThan(10));
+  });
+
+  testWidgets('tab list fills the space to the project bar',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    // The list is an Expanded now: its bottom edge sits on the
+    // project bar's top edge, with no blank Spacer between them.
+    // (The old layout measured the '参照 2' text top here, which is
+    // 17px below the bar's top edge because of the bar's padding —
+    // a phantom gap. Measure the bar's container edge instead.)
+    final listBottom = tester
+        .getBottomLeft(find.descendant(
+          of: find.byType(SidebarOverlay),
+          matching: find.byType(ListView),
+        ))
+        .dy;
+    final projectBarTop =
+        tester.getTopLeft(find.byKey(const ValueKey('projectBar'))).dy;
+    expect(projectBarTop - listBottom, lessThan(10));
+  });
+
+  testWidgets('tab list shows all tabs with 6 tabs',
+      (WidgetTester tester) async {
+    // Tall surface like the real device (720x1604): with 6 tabs
+    // the list must show them all without scrolling. The old
+    // 4-row cap hid the 5th and 6th tabs below the fold while a
+    // blank Spacer sat underneath.
+    tester.view.physicalSize = const Size(720, 1604);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await pumpBrowser(tester);
+
+    // Add 2 tabs with the + button (each tap closes the sidebar).
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.byIcon(Icons.chevron_right).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('新しいタブ'));
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    // All 6 tabs visible at once: the 2 new ones plus the 4 seeds.
+    expect(find.text('新しいタブ'), findsWidgets);
+    expect(find.text('Zen Browser'), findsWidgets);
+    expect(find.text('Flutter documentation'), findsWidgets);
+    expect(find.text('vertical-browser'), findsWidgets);
+    expect(find.text('Muse'), findsWidgets);
+  });
+
+  testWidgets('tab list scrolls with many tabs',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+
+    // Add 8 tabs: 12 total. On the default 800x600 surface the
+    // list cannot fit them all, so the last seed tab sits below
+    // the fold — and scrolling must bring it into view.
+    for (var i = 0; i < 8; i++) {
+      await tester.tap(find.byIcon(Icons.chevron_right).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('新しいタブ'));
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    final museRow = find.descendant(
+      of: find.byType(SidebarOverlay),
+      matching: find.text('Muse'),
+    );
+    expect(museRow, findsNothing);
+
+    await tester.scrollUntilVisible(
+      museRow,
+      300,
+      // The sidebar has two Scrollables (the tab list and the
+      // widget area's SingleChildScrollView); the default finder
+      // matches both and scrollUntilVisible throws "Too many
+      // elements". Point it at the tab list's Scrollable.
+      scrollable: find.descendant(
+        of: find.byKey(const ValueKey('tabList')),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(museRow, findsOneWidget);
   });
 
   testWidgets('widget area keeps its content height when a widget is added',
@@ -814,7 +1026,6 @@ void main() {
   test('settings store round-trips through SharedPreferences', () async {
     final prefs = await SharedPreferences.getInstance();
     const changed = VbSettings(
-      listLength: 0,
       rowHeight: 2,
       rowHeightPx: 60,
       titleFontSize: 17,
