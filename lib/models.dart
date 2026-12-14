@@ -32,7 +32,12 @@ class BrowserTab {
 
   final String id;
   String title;
-  final String url;
+
+  /// The tab's current URL. Mutable on purpose: the WebView can
+  /// navigate itself (a link tap), and the model must follow — see
+  /// [applyNavigation]. A final URL here was the v0.1.16 bug where
+  /// the tab kept its old URL while the WebView moved on.
+  String url;
 
   /// The query this tab searches for, or null for a normal tab.
   /// A search tab keeps the title `検索: <query>` (see
@@ -63,6 +68,37 @@ class BrowserTab {
 
   String get activeTitle =>
       activeSubpage == 0 ? title : subpages[activeSubpage].title;
+
+  /// Applies a navigation the WebView performed itself (e.g. a link
+  /// tap): the tab's URL and the active subpage's URL both move to
+  /// [newUrl]. Returns true when something changed. The WebView and
+  /// the model used to disagree here — the WebView navigated while
+  /// the tab kept its old URL, so switching back reloaded the old
+  /// page while the pill still showed the new title.
+  bool applyNavigation(String newUrl) {
+    if (url == newUrl && activeUrl == newUrl) return false;
+    url = newUrl;
+    subpages[activeSubpage].url = newUrl;
+    return true;
+  }
+}
+
+/// Index of the already-open tab a restored tab should activate
+/// instead of duplicating, or -1. A match is the same tab id, or
+/// the same URL — except `about:blank`: every fresh blank tab has
+/// that URL, so blank tabs never match by URL (two + tabs are two
+/// tabs, not one). The URL compared is the tab's current URL, so a
+/// tab that navigated away matches its new page, not the page it
+/// opened on.
+int findTabForRestore(List<BrowserTab> tabs, BrowserTab restored) {
+  for (var i = 0; i < tabs.length; i++) {
+    final t = tabs[i];
+    if (t.id == restored.id) return i;
+    if (restored.url != 'about:blank' && t.url == restored.url) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 class Project {

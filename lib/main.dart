@@ -204,13 +204,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
     _nativeWebView.onPageStarted = (tabId, url) {
       // A new navigation starts: drop any title fetch pending for
       // the previous page and allow the new load to fetch. The
-      // WebView may have navigated itself (a link tap), so the
-      // loaded URL is updated here too. Events for a pooled tab
-      // that is not active (a load finishing after its tab was
-      // switched away from) only update that tab's URL, never the
-      // active tab's state — and must not reset the active tab's
-      // pending title fetch.
-      _loadedUrls[tabId] = url;
+      // WebView may have navigated itself (a link tap), so the tab
+      // model follows here too (see [_applyNavigation]). Events for
+      // a pooled tab that is not active (a load finishing after its
+      // tab was switched away from) only update that tab's URL,
+      // never the active tab's state — and must not reset the
+      // active tab's pending title fetch.
+      _applyNavigation(tabId, url);
       if (!mounted || tabId != _activeTabId) return;
       _titleFetch.reset();
       final tab = _activeTab;
@@ -252,6 +252,14 @@ class _BrowserScreenState extends State<BrowserScreen> {
         final title = newTitle;
         setState(() => tab.title = title);
       });
+    };
+    _nativeWebView.onUrlChanged = (tabId, url) {
+      // The WebView navigated itself (link tap, redirect, history
+      // update): the tab model must follow, or switching away and
+      // back reloads the old URL while the pill still shows the new
+      // title. Applies to any tab, active or not — a pooled tab may
+      // navigate after it was switched away from.
+      _applyNavigation(tabId, url);
     };
     _ensureWebView();
     _loadSettings();
@@ -301,6 +309,23 @@ class _BrowserScreenState extends State<BrowserScreen> {
   Project get _activeProject => _projects.firstWhere(
       (p) => p.id == _activeProjectId,
       orElse: () => _projects.first);
+
+  /// Records a navigation the WebView performed itself for the tab
+  /// with [tabId]: the tab's URL and its active subpage's URL move
+  /// to [url], and the loaded-URL guard follows, so switching back
+  /// shows the new page instead of reloading the old one. No-op
+  /// when the URL did not change. Called from [NativeWebView]
+  /// `onUrlChanged` (every navigation) and `onPageStarted` (loads
+  /// the WebView starts).
+  void _applyNavigation(String tabId, String url) {
+    final index = _tabs.indexWhere((t) => t.id == tabId);
+    if (index < 0) return;
+    final tab = _tabs[index];
+    _loadedUrls[tabId] = url;
+    if (!tab.applyNavigation(url)) return;
+    if (!mounted) return;
+    setState(() {});
+  }
 
   /// Ensures the active tab's URL is shown in its pooled WebView.
   /// Called from initState and from tab/subpage selection only —
@@ -499,7 +524,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
   void _restoreHistory(String displayTitle) {
     final tab = _closedTabs.remove(displayTitle);
     if (tab == null) return;
-    final existingIndex = _tabs.indexWhere((t) => t.url == tab.url);
+    // Match by tab id or by current URL (see [findTabForRestore]):
+    // a tab that navigated matches its new page, and two blank
+    // tabs never match each other.
+    final existingIndex = findTabForRestore(_tabs, tab);
     setState(() {
       _history.remove(displayTitle);
       if (existingIndex >= 0) {

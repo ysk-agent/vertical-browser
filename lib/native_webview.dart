@@ -70,9 +70,9 @@ class NativeWebView {
 
   /// Fired when the visited URL changes (e.g. a link tap navigates
   /// the WebView in place). The arguments are the tab id and the
-  /// URL. Logged by the caller; the tab model is not updated for
-  /// it, matching the previous webview_flutter behaviour where
-  /// in-page navigation stayed inside the WebView.
+  /// URL. The caller updates the tab model from it (tab URL +
+  /// active subpage URL), so switching back shows the new page
+  /// instead of reloading the old one.
   void Function(String tabId, String url)? onUrlChanged;
 
   Future<void> _handleMethodCall(MethodCall call) async {

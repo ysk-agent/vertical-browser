@@ -151,6 +151,148 @@ void main() {
     );
   });
 
+  group('URL sync: the tab model follows WebView navigation', () {
+    test('applyNavigation moves the tab URL and active subpage URL',
+        () {
+      final tab = seedTabs().first; // Zen, main + 2 subpages.
+      expect(
+        tab.applyNavigation('https://zen-browser.app/blog'),
+        isTrue,
+      );
+      expect(tab.url, 'https://zen-browser.app/blog');
+      expect(tab.activeUrl, 'https://zen-browser.app/blog');
+      // The main subpage moved; the untouched subpages keep theirs.
+      expect(tab.subpages[0].url, 'https://zen-browser.app/blog');
+      expect(tab.subpages[1].url, 'https://zen-browser.app/download');
+      expect(tab.subpages[2].url, 'https://zen-browser.app/features');
+    });
+
+    test('applyNavigation on a subpage moves that subpage only', () {
+      final tab = seedTabs().first;
+      tab.activeSubpage = 1;
+      expect(
+        tab.applyNavigation('https://zen-browser.app/download/notes'),
+        isTrue,
+      );
+      expect(tab.url, 'https://zen-browser.app/download/notes');
+      expect(tab.subpages[0].url, 'https://zen-browser.app');
+      expect(
+        tab.subpages[1].url,
+        'https://zen-browser.app/download/notes',
+      );
+    });
+
+    test('applyNavigation is a no-op for the same URL', () {
+      final tab = seedTabs().first;
+      expect(tab.applyNavigation('https://zen-browser.app'), isFalse);
+    });
+
+    test('findTabForRestore matches by id or by URL', () {
+      final tabs = seedTabs();
+      // Same id, different URL (the tab navigated): still a match.
+      final moved = BrowserTab(
+        id: 'zen',
+        title: 'Zen Browser',
+        url: 'https://zen-browser.app/download',
+      );
+      expect(findTabForRestore(tabs, moved), 0);
+      // Same URL, different id (seed closed tab): a match.
+      final closed = BrowserTab(
+        id: 'closed-zen',
+        title: 'Zen Browser',
+        url: 'https://zen-browser.app',
+      );
+      expect(findTabForRestore(tabs, closed), 0);
+      // Different URL: no match.
+      final other = BrowserTab(
+        id: 'other',
+        title: 'Other',
+        url: 'https://example.com',
+      );
+      expect(findTabForRestore(tabs, other), -1);
+    });
+
+    test('findTabForRestore never matches blank tabs by URL', () {
+      final tabs = [
+        BrowserTab(id: 'b1', title: '新しいタブ', url: 'about:blank'),
+      ];
+      final blank = BrowserTab(
+        id: 'b2',
+        title: '新しいタブ',
+        url: 'about:blank',
+      );
+      expect(findTabForRestore(tabs, blank), -1);
+      // Same id still matches.
+      expect(
+        findTabForRestore(
+          tabs,
+          BrowserTab(id: 'b1', title: '新しいタブ', url: 'about:blank'),
+        ),
+        0,
+      );
+    });
+  });
+
+  testWidgets('link navigation updates the tab URL; switching back '
+      'shows the new page', (WidgetTester tester) async {
+    // The native side: no pooled WebView yet (showTab false), so
+    // every switch loads; record every showTab/loadUrl call.
+    final calls = <String>[];
+    mockWebView((call) async {
+      final args = call.arguments as Map?;
+      final tabId = args?['tabId'] as String? ?? '';
+      final url = args?['url'] as String? ?? '';
+      if (call.method == 'showTab') {
+        calls.add('showTab|$tabId|$url');
+        return false;
+      }
+      if (call.method == 'loadUrl') {
+        calls.add('loadUrl|$tabId|$url');
+        return null;
+      }
+      if (call.method == 'canGoBack') return false;
+      return null;
+    });
+
+    await tester.pumpWidget(
+      const MaterialApp(home: BrowserScreen(enableWebView: true)),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      calls,
+      contains('showTab|zen|https://zen-browser.app'),
+    );
+
+    // The Zen tab's WebView navigates itself to Download (a link
+    // tap): the native side reports it via onUrlChanged.
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      NativeWebView.channelName,
+      const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('onUrlChanged', {
+          'tabId': 'zen',
+          'url': 'https://zen-browser.app/download',
+        }),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+
+    // Switch away and back: the tab must come back on the Download
+    // page, not reload the Zen top page.
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Flutter documentation'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Zen Browser'));
+    await tester.pumpAndSettle();
+
+    final zenShows =
+        calls.where((c) => c.startsWith('showTab|zen|')).toList();
+    expect(zenShows.last, 'showTab|zen|https://zen-browser.app/download');
+  });
+
   testWidgets('back gesture closes the sidebar instead of the app',
       (WidgetTester tester) async {
     await pumpBrowser(tester);
