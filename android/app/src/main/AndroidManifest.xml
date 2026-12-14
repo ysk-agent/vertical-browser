@@ -6,7 +6,15 @@
     <application
         android:label="Vertical Browser"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:extractNativeLibs="true">
+        <!-- extractNativeLibs=true is required for the bundled
+             ripgrep binary (jniLibs/<abi>/librg.so): with the
+             Flutter default (false) the .so files are loaded
+             straight from the APK and never extracted, so the
+             native library dir is empty and there is no librg.so
+             to execute. With true, the installer extracts them to
+             the native library dir with exec permission. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"

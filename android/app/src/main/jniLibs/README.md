@@ -40,6 +40,10 @@ mount was not `noexec`, and the denial was
 The APK installer extracts `jniLibs/<abi>/librg.so` to the native
 library dir with exec permission, which is the executable location:
 its files come from the signed APK, so the app may execute them.
+This needs `android:extractNativeLibs="true"` in
+`AndroidManifest.xml` (the Flutter default is `false`, which loads
+the .so files straight from the APK and leaves the native library
+dir empty, so there would be no `librg.so` to execute).
 
 At startup the Kotlin side (`RipgrepRunner.kt`) just verifies the
 binary is present and executable in the native library dir and
