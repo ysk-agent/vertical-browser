@@ -33,6 +33,20 @@ android {
         checkReleaseBuilds = false
     }
 
+    // The bundled ripgrep binary (jniLibs/<abi>/librg.so) must be
+    // extracted to the native library dir at install time so the app
+    // can execute it (SELinux denies execute_no_trans on
+    // app_data_file). useLegacyPackaging=true is the AGP way to
+    // request extraction; setting extractNativeLibs in the manifest
+    // is rejected by AGP (the Flutter default leaves the native
+    // library dir empty because the .so files are loaded straight
+    // from the APK).
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     defaultConfig {
         applicationId = "dev.moriya.verticalbrowser"
         minSdk = flutter.minSdkVersion

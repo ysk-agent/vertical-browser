@@ -24,9 +24,10 @@ import java.util.concurrent.TimeoutException
  * the mode was 0711 and the mount was not noexec). The native
  * library dir is the executable location: its files come from the
  * signed APK, so the app may execute them. This needs
- * `android:extractNativeLibs="true"` in the manifest (the Flutter
- * default is false, which leaves the native library dir empty
- * because the .so files are loaded straight from the APK).
+ * `packagingOptions.jniLibs.useLegacyPackaging = true` in
+ * `android/app/build.gradle.kts` (the Flutter default leaves the
+ * native library dir empty because the .so files are loaded
+ * straight from the APK).
  *
  * Call shape (mirrors the Dart [RgArgs] builder in lib/ripgrep.dart):
  * `rg --json --no-ignore -j 2 -g *.md -g *.jsonl -- <query> <root>`.
