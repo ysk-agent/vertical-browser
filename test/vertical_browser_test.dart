@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -5,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vertical_browser/main.dart';
 import 'package:vertical_browser/models.dart';
 import 'package:vertical_browser/native_webview.dart';
+import 'package:vertical_browser/search.dart';
 import 'package:vertical_browser/settings.dart';
 import 'package:vertical_browser/widgets/pills.dart';
 import 'package:vertical_browser/widgets/search_button.dart';
@@ -14,6 +17,15 @@ import 'package:vertical_browser/widgets/sidebar.dart';
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    // Search history writes to the documents dir (path_provider
+    // channel): point it at a temp dir so a search submit in a
+    // widget test does not throw MissingPluginException.
+    SearchHistory.testDirectory =
+        Directory.systemTemp.createTempSync('vb-search-test');
+  });
+
+  tearDown(() {
+    SearchHistory.testDirectory = null;
   });
 
   Future<void> pumpBrowser(WidgetTester tester) async {
@@ -60,6 +72,84 @@ void main() {
               MethodChannel(NativeWebView.channelName), null);
     });
   }
+
+  testWidgets('search opens a new tab at the top of Today',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+
+    // Search from the bottom-left button: type a query and submit.
+    await tester.tap(find.byIcon(Icons.search));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        find.byType(TextField), 'Zen Browser');
+    // Pump so onChanged enables the submit button before tapping it.
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('検索する'));
+    await tester.pumpAndSettle();
+
+    // Sidebar closed, the search tab active.
+    expect(find.text('ピン留め'), findsNothing);
+    expect(find.text('検索: Zen Browser'), findsWidgets);
+
+    // In Today the search tab is the first row, above the older
+    // tabs — visible even with the 4-row list-length setting.
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+    final searchTop =
+        tester.getTopLeft(find.text('検索: Zen Browser').first).dy;
+    final flutterTop =
+        tester.getTopLeft(find.text('Flutter documentation').first).dy;
+    expect(searchTop, lessThan(flutterTop));
+  });
+
+  testWidgets('child slot lists subpages only, never the main page',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    // Active tab is Zen with 3 subpages (main + 2): the child slot
+    // shows the 2 subpages, not the main page row.
+    await tester.tap(find.text('子').first);
+    await tester.pumpAndSettle();
+    expect(find.text('メイン'), findsNothing);
+    expect(find.text('要約 MD'), findsOneWidget);
+    expect(find.text('関連'), findsOneWidget);
+  });
+
+  testWidgets('child slot shows an empty state with no subpages',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    // Flutter documentation has only the main page.
+    await tester.tap(find.text('Flutter documentation'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('子').first);
+    await tester.pumpAndSettle();
+    expect(find.text('サブページはありません'), findsOneWidget);
+  });
+
+  test('search tab keeps its query title', () {
+    final tab = BrowserTab(
+      id: 's1',
+      title: '検索: Zen Browser',
+      url: 'https://www.google.com/search?q=Zen+Browser',
+      searchQuery: 'Zen Browser',
+    );
+    expect(tab.isSearchTab, isTrue);
+    expect(
+      BrowserTab(
+        id: 't1',
+        title: 'Zen Browser',
+        url: 'https://zen-browser.app',
+      ).isSearchTab,
+      isFalse,
+    );
+  });
 
   testWidgets('back gesture closes the sidebar instead of the app',
       (WidgetTester tester) async {
@@ -444,8 +534,9 @@ void main() {
         tester.getSize(find.byKey(const ValueKey('widgetArea')));
     expect(size.height, lessThanOrEqualTo(80));
     expect(size.height, greaterThan(0));
-    // The slack is below the tab list now, not above it.
-    // (Another Spacer lives in the tab-list header row.)
+    // The list fills the space to the project bar now; the only
+    // Spacer left in the sidebar is the one in the tab-list header
+    // row.
     expect(find.byType(Spacer), findsWidgets);
   });
 

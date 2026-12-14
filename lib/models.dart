@@ -14,7 +14,7 @@ class SubPage {
 
   final String id;
   final String title;
-  final String url;
+  String url;
 }
 
 class BrowserTab {
@@ -22,6 +22,7 @@ class BrowserTab {
     required this.id,
     required this.title,
     required this.url,
+    this.searchQuery,
     this.pinned = false,
     this.state = TabState.loaded,
     List<SubPage>? subpages,
@@ -32,16 +33,31 @@ class BrowserTab {
   final String id;
   String title;
   final String url;
+
+  /// The query this tab searches for, or null for a normal tab.
+  /// A search tab keeps the title `検索: <query>` (see
+  /// [isSearchTab]): the page title must never overwrite it, or
+  /// the tab becomes unfindable afterwards.
+  final String? searchQuery;
+
+  /// True for a tab opened by a smart search. Its title is the
+  /// query, not the page title.
+  bool get isSearchTab =>
+      searchQuery != null && searchQuery!.isNotEmpty;
+
   bool pinned;
   TabState state;
   final List<SubPage> subpages;
   int activeSubpage;
 
-  String get domain {
+  /// Domain of [url] (the host without a leading `www.`).
+  static String domainOf(String url) {
     final uri = Uri.tryParse(url);
     if (uri == null || uri.host.isEmpty) return url;
     return uri.host.replaceFirst('www.', '');
   }
+
+  String get domain => domainOf(url);
 
   String get activeUrl => subpages[activeSubpage].url;
 

@@ -245,6 +245,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
         if (!mounted || newTitle == null || newTitle == tab.title) {
           return;
         }
+        // Search tabs keep `検索: <query>` as their title: the
+        // Google results page title would overwrite it and the tab
+        // could no longer be found afterwards.
+        if (tab.isSearchTab) return;
         final title = newTitle;
         setState(() => tab.title = title);
       });
@@ -501,7 +505,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       if (existingIndex >= 0) {
         _activeTabId = _tabs[existingIndex].id;
       } else {
-        _tabs.add(tab);
+        _insertAtTodayTop(tab);
         _activeTabId = tab.id;
       }
       _sidebarOpen = false;
@@ -509,29 +513,46 @@ class _BrowserScreenState extends State<BrowserScreen> {
     });
   }
 
-  /// Adds a new blank tab from the sidebar + button: appended at
-  /// the end of the tab list (bottom of Today, never pinned), made
-  /// active, sidebar closed. Same flow as [_restoreHistory]. The
-  /// new tab is a pool member like any other: its WebView is
-  /// created on first load, evicting the LRU tab if the pool is
-  /// full.
+  /// Adds a new blank tab from the sidebar + button: at the top of
+  /// Today (never pinned), made active, sidebar closed. Same flow
+  /// as [_restoreHistory]. The new tab is a pool member like any
+  /// other: its WebView is created on first load, evicting the LRU
+  /// tab if the pool is full.
   void _addTab() {
     _openNewTab(title: '新しいタブ', url: 'about:blank');
   }
 
-  /// Opens a new tab with the given title and URL, appended at the
-  /// end of the tab list (bottom of Today, never pinned), made
-  /// active, sidebar closed. Used by [_addTab] (blank tab) and by
-  /// [_doSmartSearch] (search results open in their own tab, not
-  /// as a subpage of the current tab).
-  void _openNewTab({required String title, required String url}) {
+  /// Inserts [tab] at the top of Today (right after the pinned
+  /// tabs): a new tab opens at the head of the list, where it is
+  /// visible even when the list-length setting shows only 4 rows.
+  /// Appending at the end used to hide a fresh search tab below
+  /// the fold. Pinned tabs keep their section above it.
+  void _insertAtTodayTop(BrowserTab tab) {
+    final index = _tabs.indexWhere((t) => !t.pinned);
+    if (index < 0) {
+      _tabs.add(tab);
+    } else {
+      _tabs.insert(index, tab);
+    }
+  }
+
+  /// Opens a new tab with the given title and URL, at the top of
+  /// Today (never pinned), made active, sidebar closed. Used by
+  /// [_addTab] (blank tab) and by [_doSmartSearch] (search results
+  /// open in their own tab, not as a subpage of the current tab).
+  void _openNewTab({
+    required String title,
+    required String url,
+    String? searchQuery,
+  }) {
     final fresh = BrowserTab(
       id: 'new-${DateTime.now().millisecondsSinceEpoch}',
       title: title,
       url: url,
+      searchQuery: searchQuery,
     );
     setState(() {
-      _tabs.add(fresh);
+      _insertAtTodayTop(fresh);
       _activeTabId = fresh.id;
       _sidebarOpen = false;
       _ensureWebView();
@@ -560,6 +581,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       id: 'copy-$stamp',
       title: src.title,
       url: src.url,
+      searchQuery: src.searchQuery,
       pinned: src.pinned,
       subpages: src.subpages
           .map((s) => SubPage(
@@ -632,7 +654,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
       ].take(SearchHistory.maxEntries).toList();
       _lastSearchMode = mode;
     });
-    _openNewTab(title: '検索: $trimmed', url: url.toString());
+    _openNewTab(
+      title: '検索: $trimmed',
+      url: url.toString(),
+      searchQuery: trimmed,
+    );
   }
 
   /// Opens the smart search sheet with the current history and the

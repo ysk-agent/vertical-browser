@@ -631,7 +631,13 @@ class SidebarOverlayState extends State<SidebarOverlay>
       rows = widget.tabs.length;
       headers = (pinned.isNotEmpty ? 1 : 0) + 1;
     } else if (_slotIndex == 1) {
-      rows = _activeTab.subpages.length;
+      // Child slot lists subpages only: the main page is the tab
+      // itself (shown in the 本体 slot and as the pill), so listing
+      // it here as "メイン" made a search result sitting in the tab
+      // look like it was a child page.
+      rows = _activeTab.subpages.length - 1 < 0
+          ? 0
+          : _activeTab.subpages.length - 1;
       headers = 0;
     } else {
       rows = widget.history.length;
@@ -890,17 +896,32 @@ class SidebarOverlayState extends State<SidebarOverlay>
                             : _slotIndex == 1
                                 ? ListView(
                                     children: [
-                                      for (var i = 0;
+                                      if (_activeTab.subpages.length <= 1)
+                                        const Padding(
+                                          padding: EdgeInsets.fromLTRB(
+                                              12, 10, 12, 4),
+                                          child: Text(
+                                            'サブページはありません',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: VbColors.muted,
+                                            ),
+                                          ),
+                                        ),
+                                      // Subpages only: index 0 is
+                                      // the main page, not a child.
+                                      for (var i = 1;
                                           i < _activeTab.subpages.length;
                                           i++)
                                         TabRow(
                                           title: _activeTab
                                               .subpages[i].title,
-                                          domain: _activeTab.domain,
+                                          domain: BrowserTab.domainOf(
+                                              _activeTab.subpages[i].url),
                                           stateLabel:
                                               i == _activeTab.activeSubpage
                                                   ? '表示中'
-                                                  : '${i + 1}ページ目',
+                                                  : '$iページ目',
                                           height: rowHeight,
                                           active:
                                               i == _activeTab.activeSubpage,
