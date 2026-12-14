@@ -1391,5 +1391,61 @@ void main() {
         findsOneWidget,
       );
     });
+    testWidgets('touch regions report flutterHandlesAll while the sidebar is open',
+        (WidgetTester tester) async {
+      // Regression for v0.1.18 (tab-row taps did not respond while
+      // the sidebar was open) and v0.1.16 (pill rects ~102px left
+      // until the next rebuild): the Dart side must tell Kotlin
+      // that Flutter owns the whole screen while the sidebar is
+      // open, and must report pill rects that lie inside the
+      // window once it closes.
+      final reports = <Map<String, Object?>>[];
+      mockWebView((call) async {
+        if (call.method == 'setTouchRegions') {
+          reports.add(
+              Map<String, Object?>.from(call.arguments as Map));
+          return null;
+        }
+        if (call.method == 'showTab') return true;
+        if (call.method == 'canGoBack') return false;
+        return null;
+      });
+
+      await tester.pumpWidget(
+        const MaterialApp(home: BrowserScreen(enableWebView: true)),
+      );
+      await tester.pumpAndSettle();
+
+      // Sidebar closed: Flutter does not own the screen, and the
+      // pill rects are reported inside the window.
+      expect(reports, isNotEmpty);
+      var last = reports.last;
+      expect(last['flutterHandlesAll'], isFalse);
+      final closedRects = last['rects'] as List;
+      expect(closedRects.length, 3);
+      final size =
+          tester.view.physicalSize / tester.view.devicePixelRatio;
+      for (final r in closedRects) {
+        final nums = (r as List).cast<num>();
+        expect(nums[0], greaterThanOrEqualTo(0));
+        expect(nums[1], greaterThanOrEqualTo(0));
+        expect(nums[2], lessThanOrEqualTo(size.width));
+        expect(nums[3], lessThanOrEqualTo(size.height));
+      }
+
+      // Open the sidebar: Flutter now owns the whole screen.
+      await tester.tap(find.byIcon(Icons.chevron_right).first);
+      await tester.pumpAndSettle();
+      last = reports.last;
+      expect(last['flutterHandlesAll'], isTrue);
+
+      // Close it again (× button): back to pill rects inside the
+      // window.
+      await tester.tap(find.byIcon(Icons.close).first);
+      await tester.pumpAndSettle();
+      last = reports.last;
+      expect(last['flutterHandlesAll'], isFalse);
+      expect((last['rects'] as List).length, 3);
+    });
   });
 }

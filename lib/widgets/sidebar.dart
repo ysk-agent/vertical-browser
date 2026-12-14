@@ -412,6 +412,7 @@ class SidebarOverlay extends StatefulWidget {
     required this.onShareTabUrl,
     this.restorableHistory = const {},
     required this.history,
+    this.onSlideSettled,
   });
 
   final List<BrowserTab> tabs;
@@ -468,6 +469,14 @@ class SidebarOverlay extends StatefulWidget {
 
   final List<String> history;
 
+  /// Called when the slide animation reaches its end (fully open
+  /// or fully closed). The parent uses it to re-report the touch
+  /// regions after layout settles: a measurement taken
+  /// mid-transition can be stale (the v0.1.16 pill rects were
+  /// ~102px left until the next rebuild), and the report sent
+  /// right after open/close is taken before the slide finishes.
+  final VoidCallback? onSlideSettled;
+
   @override
   State<SidebarOverlay> createState() => SidebarOverlayState();
 }
@@ -518,6 +527,15 @@ class SidebarOverlayState extends State<SidebarOverlay>
     );
     // Slide in from the left on open.
     _slide.forward();
+    // When the slide reaches either end, the layout has settled:
+    // tell the parent so it re-reports the touch regions (a
+    // measurement taken mid-slide can be stale).
+    _slide.addStatusListener((status) {
+      if (status == AnimationStatus.completed ||
+          status == AnimationStatus.dismissed) {
+        widget.onSlideSettled?.call();
+      }
+    });
   }
 
   @override

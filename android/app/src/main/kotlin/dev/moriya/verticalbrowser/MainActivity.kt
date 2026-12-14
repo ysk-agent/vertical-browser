@@ -233,6 +233,15 @@ class MainActivity : FlutterActivity() {
                 } else {
                     TouchTarget.WEBVIEW
                 }
+            // Debug-only routing trace (v0.1.19): the v0.1.18
+            // session had tab-row taps not respond while the ×
+            // button worked, and the only way to tell a routing
+            // miss from a Dart gesture miss is to see the target
+            // chosen here. Log.d so release logcat stays quiet.
+            Log.d(TAG, "touch down (${ev.getX(index) / density}," +
+                " ${ev.getY(index) / density}) all=" +
+                "$flutterHandlesAllTouches rects=" +
+                "${flutterTouchRects.size} -> $activeTouchTarget")
         }
         val handled = if (activeTouchTarget == TouchTarget.WEBVIEW) {
             webView.dispatchTouchEvent(ev)

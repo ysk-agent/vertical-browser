@@ -417,7 +417,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
   /// WebView behind the FlutterView. Only sends when something
   /// changed. Called from a post-frame callback after every build,
   /// and after a pill popup opens or closes (which does not rebuild
-  /// this widget, so the build hook alone would miss it).
+  /// this widget, so the build hook alone would miss it). It is
+  /// also re-reported after the sidebar slide settles and after
+  /// the settings screen returns (see [SidebarOverlay.onSlideSettled]
+  /// and the settings `.then`), because a measurement taken
+  /// mid-transition can be stale — the v0.1.16 rects were ~102px
+  /// left for minutes until the next rebuild — and the dedup key
+  /// below would otherwise keep the stale value in effect.
   void _reportTouchRegions() {
     if (!widget.enableWebView || !mounted) return;
     // The bottom inset is reported on every post-frame pass (it is
@@ -435,6 +441,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         _bottomChipsOpen;
     final rects = <ui.Rect>[];
     if (!flutterHandlesAll) {
+      final size = MediaQuery.of(context).size;
       for (final key in [
         _leftPillKey,
         _bottomPillKey,
@@ -450,6 +457,23 @@ class _BrowserScreenState extends State<BrowserScreen> {
             box.size.width,
             box.size.height,
           ));
+        }
+      }
+      // Sanity check: every pill rect must lie inside the window.
+      // A rect shifted off-screen (e.g. the v0.1.16 ~102px-left
+      // measurement) is a stale transform, not a real position.
+      // Skip the whole report and re-measure next frame instead
+      // of letting Kotlin route on it; the last-sent key is kept,
+      // so Kotlin keeps the previous regions meanwhile.
+      for (final r in rects) {
+        if (r.left < -1 ||
+            r.top < -1 ||
+            r.right > size.width + 1 ||
+            r.bottom > size.height + 1) {
+          debugPrint(
+              'VB_NATIVE_WEBVIEW stale touch rect $r, re-measuring');
+          _scheduleTouchRegionReport();
+          return;
         }
       }
     }
@@ -946,6 +970,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
               activeTabId: _activeTabId,
               onSelectTab: _selectTab,
               onClose: () => setState(() => _sidebarOpen = false),
+              // Re-report the touch regions once the slide has
+              // settled, so a measurement taken mid-slide cannot
+              // linger as a stale rect.
+              onSlideSettled: _scheduleTouchRegionReport,
               projects: _projects,
               activeProjectId: _activeProjectId,
               onSelectProject: _selectProject,
@@ -990,6 +1018,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
                   if (widget.enableWebView) {
                     unawaited(_nativeWebView.setVisible(true));
                   }
+                  // The opaque settings route is gone and the
+                  // layout may have shifted while it was up: the
+                  // pill rects are re-measured (post-frame) so a
+                  // stale measurement cannot linger.
+                  _scheduleTouchRegionReport();
                 });
               },
               history: _history,
