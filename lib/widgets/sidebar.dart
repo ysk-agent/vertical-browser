@@ -434,10 +434,51 @@ class SidebarOverlay extends StatefulWidget {
   State<SidebarOverlay> createState() => _SidebarOverlayState();
 }
 
-class _SidebarOverlayState extends State<SidebarOverlay> {
+class _SidebarOverlayState extends State<SidebarOverlay>
+    with SingleTickerProviderStateMixin {
   // Bottom slots: 0 本体 (tabs) / 1 子 (subtabs) / 2 履歴 (history).
   int _slotIndex = 0;
   double _dragDx = 0;
+
+  /// Slide/fade animation: 0 = fully closed (panel off-screen left,
+  /// scrim transparent), 1 = fully open. Plays forward on open and
+  /// reverses on close, so the close is the exact reverse of the
+  /// open — the panel retracts left instead of vanishing, which
+  /// read as the sidebar "spreading" when the close was instant.
+  late final AnimationController _slide;
+
+  /// True once a close animation has started; guards against the
+  /// × button, scrim, and drag end all firing at once.
+  bool _closing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _slide = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 250),
+    );
+    // Slide in from the left on open.
+    _slide.forward();
+  }
+
+  @override
+  void dispose() {
+    _slide.dispose();
+    super.dispose();
+  }
+
+  /// Closes with the slide-out animation, then removes the overlay.
+  /// The panel slides left and the scrim fades; only when the
+  /// animation finishes is the parent told to drop the overlay, so
+  /// the close reads as a retraction, not a vanish.
+  void _closeAnimated() {
+    if (_closing) return;
+    _closing = true;
+    _slide.reverse().then((_) {
+      if (mounted) widget.onClose();
+    });
+  }
 
   BrowserTab get _activeTab =>
       widget.tabs.firstWhere((t) => t.id == widget.activeTabId,
@@ -458,7 +499,7 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
   void _onDragEnd(DragEndDetails details) {
     final velocity = details.primaryVelocity ?? 0;
     if (_dragDx < -56 || velocity < -350) {
-      widget.onClose();
+      _closeAnimated();
     } else {
       setState(() => _dragDx = 0);
     }
@@ -498,23 +539,38 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
         (p) => p.id == widget.activeProjectId,
         orElse: () => widget.projects.first);
 
-    return Stack(
-      children: [
-        // Scrim.
-        GestureDetector(
-          onTap: widget.onClose,
-          child: Container(color: Colors.black54),
-        ),
-        // Panel, following the finger while swiping left.
-        Transform.translate(
-          offset: Offset(_dragDx, 0),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: GestureDetector(
-              onHorizontalDragUpdate: _onDragUpdate,
-              onHorizontalDragEnd: _onDragEnd,
-              child: Container(
-                width: MediaQuery.of(context).size.width * 0.86,
+    final panelWidth = MediaQuery.of(context).size.width * 0.86;
+
+    // The slide drives both the panel and the scrim, so open and
+    // close are exact reverses: the panel slides in from the left
+    // while the scrim fades in, and slides back out to the left
+    // while the scrim fades out. The drag offset adds to the slide
+    // offset, so a swipe-to-close continues smoothly from where
+    // the finger left the panel.
+    return AnimatedBuilder(
+      animation: _slide,
+      builder: (context, child) {
+        final slideDx = -panelWidth * (1 - _slide.value) + _dragDx;
+        return Stack(
+          children: [
+            // Scrim, fading with the slide.
+            Opacity(
+              opacity: _slide.value,
+              child: GestureDetector(
+                onTap: _closeAnimated,
+                child: Container(color: Colors.black54),
+              ),
+            ),
+            // Panel, following the finger while swiping left.
+            Transform.translate(
+              offset: Offset(slideDx, 0),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: GestureDetector(
+                  onHorizontalDragUpdate: _onDragUpdate,
+                  onHorizontalDragEnd: _onDragEnd,
+                  child: Container(
+                    width: panelWidth,
                 height: double.infinity,
                 color: VbColors.background,
                 child: SafeArea(
@@ -583,7 +639,7 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
                             IconButton(
                               icon: const Icon(Icons.close, size: 20),
                               tooltip: '閉じる',
-                              onPressed: widget.onClose,
+                              onPressed: _closeAnimated,
                             ),
                           ],
                         ),
@@ -832,6 +888,8 @@ class _SidebarOverlayState extends State<SidebarOverlay> {
         ),
       ],
     );
+  },
+);
   }
 }
 
