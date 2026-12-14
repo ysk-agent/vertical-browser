@@ -114,9 +114,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   /// Tabs closed by a right swipe, keyed by their history display
   /// string, so tapping the history row can restore the whole tab
-  /// (title + URL + subpages). Seed history entries have no stored
-  /// tab and do nothing when tapped.
-  final Map<String, BrowserTab> _closedTabs = {};
+  /// (title + URL + subpages). Seeded with the tabs behind the seed
+  /// history entries, so those restore too; deleting a tab
+  /// overwrites its display string's entry with the real tab.
+  final Map<String, BrowserTab> _closedTabs = seedClosedTabs();
 
   bool _sidebarOpen = false;
   AgentJob? _agentJob;
@@ -436,15 +437,24 @@ class _BrowserScreenState extends State<BrowserScreen> {
     unawaited(_nativeWebView.destroyTab(id));
   }
 
-  /// Restores a tab closed by a right swipe, from its history row.
-  /// Seed history entries have no stored tab and do nothing.
+  /// Restores a tab from its history row. A tab with the same URL
+  /// may already be open — the seed history duplicates the seed
+  /// tabs on purpose — so in that case the open tab is activated
+  /// instead of adding a second copy. Either way the history entry
+  /// is consumed, the sidebar closes, and the tab's WebView is
+  /// shown (a pooled one, or a fresh load).
   void _restoreHistory(String displayTitle) {
     final tab = _closedTabs.remove(displayTitle);
     if (tab == null) return;
+    final existingIndex = _tabs.indexWhere((t) => t.url == tab.url);
     setState(() {
       _history.remove(displayTitle);
-      _tabs.add(tab);
-      _activeTabId = tab.id;
+      if (existingIndex >= 0) {
+        _activeTabId = _tabs[existingIndex].id;
+      } else {
+        _tabs.add(tab);
+        _activeTabId = tab.id;
+      }
       _sidebarOpen = false;
       _ensureWebView();
     });

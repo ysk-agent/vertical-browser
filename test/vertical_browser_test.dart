@@ -139,6 +139,58 @@ void main() {
     expect(find.text('タブ（5）'), findsOneWidget);
   });
 
+  testWidgets('seed history restores the already-open tab, no duplicate',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('履歴').last);
+    await tester.pumpAndSettle();
+
+    // The seed entry is restorable: tapping it activates the
+    // already-open Zen Browser tab instead of adding a duplicate.
+    await tester.tap(find.text('Zen Browser — 閉じたタブ'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('ピン留め'), findsNothing);
+    expect(find.text('Zen Browser'), findsWidgets);
+
+    // Still 4 tabs: no duplicate was added.
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+    expect(find.text('タブ（4）'), findsOneWidget);
+  });
+
+  testWidgets('restoring a closed tab brings it back',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    // Delete Flutter documentation by right swipe.
+    await tester.drag(
+      find.text('Flutter documentation'),
+      const Offset(200, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Flutter documentation'), findsNothing);
+
+    // Its history entry restores it (the seed entry with the same
+    // text was replaced by the real closed tab on delete).
+    await tester.tap(find.text('履歴').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Flutter documentation — 閉じたタブ'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('ピン留め'), findsNothing);
+    expect(find.text('Flutter documentation'), findsWidgets);
+
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+    expect(find.text('タブ（4）'), findsOneWidget);
+  });
+
   testWidgets('settings button opens the settings screen',
       (WidgetTester tester) async {
     await pumpBrowser(tester);
@@ -580,8 +632,9 @@ void main() {
       find.text('Flutter documentation — 閉じたタブ'),
       findsOneWidget,
     );
-    // A restorable history row says so on its second line.
-    expect(find.text('タップで復元'), findsOneWidget);
+    // Restorable history rows say so on their second line: the
+    // deleted tab plus the two remaining seed entries.
+    expect(find.text('タップで復元'), findsNWidgets(3));
   });
 
   testWidgets('vertical, diagonal and short drags do not delete a tab',

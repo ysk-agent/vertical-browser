@@ -148,3 +148,27 @@ List<String> seedHistory() => [
       'Flutter documentation — 閉じたタブ',
       'Muse — 閉じたタブ',
     ];
+
+/// The tabs behind the seed history entries, keyed by the same
+/// display string, so tapping a seed history row restores its tab
+/// like a really closed one. The seed tabs duplicate the open seed
+/// tabs (same URLs) on purpose: restoring one activates the
+/// already-open tab instead of adding a duplicate — see
+/// `_restoreHistory`.
+Map<String, BrowserTab> seedClosedTabs() => {
+      'Zen Browser — 閉じたタブ': BrowserTab(
+        id: 'closed-zen',
+        title: 'Zen Browser',
+        url: 'https://zen-browser.app',
+      ),
+      'Flutter documentation — 閉じたタブ': BrowserTab(
+        id: 'closed-flutter',
+        title: 'Flutter documentation',
+        url: 'https://docs.flutter.dev',
+      ),
+      'Muse — 閉じたタブ': BrowserTab(
+        id: 'closed-muse',
+        title: 'Muse',
+        url: 'https://muse.ai',
+      ),
+    };

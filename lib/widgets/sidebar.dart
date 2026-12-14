@@ -466,7 +466,8 @@ class SidebarOverlay extends StatefulWidget {
   final ValueChanged<String> onShareTabUrl;
 
   /// History entries that can be restored (a closed tab was stored
-  /// for them). Seed entries have no stored tab and do nothing.
+  /// for them). Every history entry has one now: seed entries are
+  /// backed by the seed closed tabs, so all of them restore.
   final Set<String> restorableHistory;
 
   final List<String> history;
