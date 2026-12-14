@@ -445,7 +445,20 @@ class _SidebarOverlayState extends State<SidebarOverlay>
   /// reverses on close, so the close is the exact reverse of the
   /// open — the panel retracts left instead of vanishing, which
   /// read as the sidebar "spreading" when the close was instant.
+  /// 150ms with an ease-out curve: fast at first, settling gently
+  /// (iOS-style). A linear 250ms slide read as slow and mechanical.
   late final AnimationController _slide;
+
+  /// The eased slide value driving the panel offset and the scrim
+  /// opacity. The forward curve is easeOutCubic (fast start, gentle
+  /// settle on open). The reverse curve is easeInCubic — not a
+  /// different feel, but the mirror that makes the close ease out
+  /// too: CurvedAnimation applies the reverse curve to the
+  /// controller value as it falls 1→0, so easeInCubic there is fast
+  /// at the start of the close and slow at the end, the same
+  /// ease-out feel as the open. Using easeOutCubic for both would
+  /// make the close start slow and accelerate away (ease-in).
+  late final Animation<double> _slideEased;
 
   /// True once a close animation has started; guards against the
   /// × button, scrim, and drag end all firing at once.
@@ -456,7 +469,12 @@ class _SidebarOverlayState extends State<SidebarOverlay>
     super.initState();
     _slide = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 250),
+      duration: const Duration(milliseconds: 150),
+    );
+    _slideEased = CurvedAnimation(
+      parent: _slide,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
     );
     // Slide in from the left on open.
     _slide.forward();
@@ -548,14 +566,14 @@ class _SidebarOverlayState extends State<SidebarOverlay>
     // offset, so a swipe-to-close continues smoothly from where
     // the finger left the panel.
     return AnimatedBuilder(
-      animation: _slide,
+      animation: _slideEased,
       builder: (context, child) {
-        final slideDx = -panelWidth * (1 - _slide.value) + _dragDx;
+        final slideDx = -panelWidth * (1 - _slideEased.value) + _dragDx;
         return Stack(
           children: [
             // Scrim, fading with the slide.
             Opacity(
-              opacity: _slide.value,
+              opacity: _slideEased.value,
               child: GestureDetector(
                 onTap: _closeAnimated,
                 child: Container(color: Colors.black54),
