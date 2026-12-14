@@ -154,6 +154,21 @@ void main() {
     expect(seen?['rects'], isEmpty);
   });
 
+  test('setBottomInset sends the inset in logical pixels', () async {
+    var seenInset = -1.0;
+    mockHandler((call) async {
+      expect(call.method, 'setBottomInset');
+      seenInset = (call.arguments['inset'] as num).toDouble();
+      return null;
+    });
+
+    await NativeWebView().setBottomInset(62.0);
+    expect(seenInset, 62.0);
+
+    await NativeWebView().setBottomInset(0);
+    expect(seenInset, 0.0);
+  });
+
   test('incoming page events fire the Dart callbacks with tab id',
       () async {
     final webView = NativeWebView();

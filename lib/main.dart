@@ -156,6 +156,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
   final _bottomPillKey = GlobalKey();
   final _searchButtonKey = GlobalKey();
 
+  /// Key to the sidebar overlay, so the system back gesture can
+  /// trigger its animated close (rather than dropping the overlay
+  /// instantly, which would read as a vanish).
+  final _sidebarKey = GlobalKey<SidebarOverlayState>();
+
   /// True while a pill popup is open (left-pill drawer, bottom-pill
   /// chips). While set, every touch goes to Flutter, because the
   /// popup extends beyond its pill's bounds.
@@ -166,6 +171,16 @@ class _BrowserScreenState extends State<BrowserScreen> {
   /// Reports are only sent when something changed, so layout
   /// passes do not spam the channel.
   String _lastTouchRegionsKey = '';
+
+  /// Last bottom inset sent to Kotlin, in logical pixels. Only
+  /// sent when it changed, like the touch regions.
+  double _lastBottomInset = -1;
+
+  /// Bottom offset of the bottom pill (its Positioned bottom: 16)
+  /// plus a small breathing margin, added to the pill's measured
+  /// height for the native WebView bottom inset.
+  static const double _kPillBottomOffset = 16;
+  static const double _kPillInsetMargin = 8;
 
   // Smart search history (SharedPreferences, vb_search_history) and
   // the last-used search mode, for the search sheet.
@@ -328,6 +343,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
   /// this widget, so the build hook alone would miss it).
   void _reportTouchRegions() {
     if (!widget.enableWebView || !mounted) return;
+    // The bottom inset is reported on every post-frame pass (it is
+    // deduped on its own key below), not only when the touch
+    // regions change: the pill's height can change without the
+    // touch key moving.
+    _reportBottomInset();
     // A modal route on top (search sheet, project sheet) owns the
     // screen, as do the full-screen sidebar and voice modal.
     final modalOpen = ModalRoute.of(context)?.isCurrent == false;
@@ -365,6 +385,35 @@ class _BrowserScreenState extends State<BrowserScreen> {
       rects: rects,
       flutterHandlesAll: flutterHandlesAll,
     ));
+  }
+
+  /// Reserves bottom space in the native WebView for the bottom
+  /// pill (v0.1.16): the pill floats over the WebView, so a page's
+  /// fixed bottom bar (e.g. Google's bottom search bar) would
+  /// render under it. The inset is the pill's measured height plus
+  /// its bottom offset and a small margin, so the bar renders above
+  /// the pill. 0 while the pill is hidden — sidebar open (the scrim
+  /// covers it) or the keyboard up (the pill is removed from the
+  /// tree, and the page gets the full height above the keyboard).
+  /// Resizing only reflows the page, never reloads it. Runs from
+  /// [_reportTouchRegions], which already fires post-frame after
+  /// every build, so the measured height is current — including the
+  /// taller chips-open state, whose chips extend above the pill.
+  void _reportBottomInset() {
+    var inset = 0.0;
+    final keyboardVisible =
+        MediaQuery.of(context).viewInsets.bottom > 0;
+    if (!_sidebarOpen && !keyboardVisible) {
+      final box =
+          _bottomPillKey.currentContext?.findRenderObject()
+              as RenderBox?;
+      if (box != null && box.hasSize) {
+        inset = box.size.height + _kPillBottomOffset + _kPillInsetMargin;
+      }
+    }
+    if ((inset - _lastBottomInset).abs() < 0.5) return;
+    _lastBottomInset = inset;
+    unawaited(_nativeWebView.setBottomInset(inset));
   }
 
   /// Schedules a touch-region report after the current frame (for
@@ -640,6 +689,25 @@ class _BrowserScreenState extends State<BrowserScreen> {
     }
   }
 
+  /// System back gesture (Android edge swipe): never closes the app
+  /// while there is somewhere to go back to. Sidebar open → close
+  /// it with its slide-out animation. Else the active tab's WebView
+  /// has history → go back in the page (subpage loads go through
+  /// the same tab's WebView, so this also steps back to the
+  /// previous subpage). Else nothing to go back to → let the system
+  /// close the app (SystemNavigator.pop finishes the Activity).
+  Future<void> _handleSystemBack() async {
+    if (_sidebarOpen) {
+      _sidebarKey.currentState?.closeAnimated();
+      return;
+    }
+    if (await _nativeWebView.canGoBack()) {
+      await _nativeWebView.goBack();
+      return;
+    }
+    SystemNavigator.pop();
+  }
+
   @override
   Widget build(BuildContext context) {
     // Pill default: 56% of the screen height (thumb reach, like the
@@ -653,7 +721,26 @@ class _BrowserScreenState extends State<BrowserScreen> {
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => _reportTouchRegions(),
     );
-    return Scaffold(
+    // The bottom pill hides while the keyboard is up: it would
+    // float over the input area, and the page gets the full height
+    // above the keyboard instead (the bottom inset is removed with
+    // it — see _reportBottomInset).
+    final keyboardVisible =
+        MediaQuery.of(context).viewInsets.bottom > 0;
+    // The back gesture is intercepted here, not in Kotlin: the
+    // sidebar-open state lives in Dart, and the WebView history
+    // check goes through the existing MethodChannel. canPop is
+    // false so the gesture never pops the route by itself;
+    // _handleSystemBack decides what happens instead (close the
+    // sidebar, go back in the page, or let the system close the
+    // app when there is nowhere to go back to).
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        unawaited(_handleSystemBack());
+      },
+      child: Scaffold(
       // Transparent: the natively-hosted WebView renders behind
       // this Flutter surface, so the Scaffold must not paint an
       // opaque background over it. (The settings screen keeps its
@@ -693,25 +780,27 @@ class _BrowserScreenState extends State<BrowserScreen> {
               _scheduleTouchRegionReport();
             },
           ),
-          // Bottom-centre single pill: subpage switcher.
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 16,
-            child: Center(
-              child: RepaintBoundary(
-                child: BottomPill(
-                  key: _bottomPillKey,
-                  tab: _activeTab,
-                  onSelectSubpage: _selectSubpage,
-                  onChipsChanged: (open) {
-                    _bottomChipsOpen = open;
-                    _scheduleTouchRegionReport();
-                  },
+          // Bottom-centre single pill: subpage switcher. Hidden
+          // while the keyboard is up (see keyboardVisible above).
+          if (!keyboardVisible)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 16,
+              child: Center(
+                child: RepaintBoundary(
+                  child: BottomPill(
+                    key: _bottomPillKey,
+                    tab: _activeTab,
+                    onSelectSubpage: _selectSubpage,
+                    onChipsChanged: (open) {
+                      _bottomChipsOpen = open;
+                      _scheduleTouchRegionReport();
+                    },
+                  ),
                 ),
               ),
             ),
-          ),
           // Bottom-left search button.
           Positioned(
             left: 16,
@@ -743,6 +832,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
           // Sidebar overlay.
           if (_sidebarOpen)
             SidebarOverlay(
+              key: _sidebarKey,
               tabs: _tabs,
               activeTabId: _activeTabId,
               onSelectTab: _selectTab,
@@ -796,6 +886,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
               history: _history,
             ),
         ],
+      ),
       ),
     );
   }

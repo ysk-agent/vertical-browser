@@ -473,10 +473,12 @@ class SidebarOverlay extends StatefulWidget {
   final List<String> history;
 
   @override
-  State<SidebarOverlay> createState() => _SidebarOverlayState();
+  State<SidebarOverlay> createState() => SidebarOverlayState();
 }
 
-class _SidebarOverlayState extends State<SidebarOverlay>
+/// Public so the parent can trigger the animated close (for the
+/// system back gesture) via a GlobalKey.
+class SidebarOverlayState extends State<SidebarOverlay>
     with SingleTickerProviderStateMixin {
   // Bottom slots: 0 本体 (tabs) / 1 子 (subtabs) / 2 履歴 (history).
   int _slotIndex = 0;
@@ -532,7 +534,7 @@ class _SidebarOverlayState extends State<SidebarOverlay>
   /// The panel slides left and the scrim fades; only when the
   /// animation finishes is the parent told to drop the overlay, so
   /// the close reads as a retraction, not a vanish.
-  void _closeAnimated() {
+  void closeAnimated() {
     if (_closing) return;
     _closing = true;
     _slide.reverse().then((_) {
@@ -612,7 +614,7 @@ class _SidebarOverlayState extends State<SidebarOverlay>
   void _onDragEnd(DragEndDetails details) {
     final velocity = details.primaryVelocity ?? 0;
     if (_dragDx < -56 || velocity < -350) {
-      _closeAnimated();
+      closeAnimated();
     } else {
       setState(() => _dragDx = 0);
     }
@@ -670,7 +672,7 @@ class _SidebarOverlayState extends State<SidebarOverlay>
             Opacity(
               opacity: _slideEased.value,
               child: GestureDetector(
-                onTap: _closeAnimated,
+                onTap: closeAnimated,
                 child: Container(color: Colors.black54),
               ),
             ),
@@ -772,7 +774,7 @@ class _SidebarOverlayState extends State<SidebarOverlay>
                             IconButton(
                               icon: const Icon(Icons.close, size: 20),
                               tooltip: '閉じる',
-                              onPressed: _closeAnimated,
+                              onPressed: closeAnimated,
                             ),
                           ],
                         ),

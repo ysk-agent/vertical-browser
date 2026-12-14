@@ -1,8 +1,10 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vertical_browser/main.dart';
 import 'package:vertical_browser/models.dart';
+import 'package:vertical_browser/native_webview.dart';
 import 'package:vertical_browser/settings.dart';
 import 'package:vertical_browser/widgets/pills.dart';
 import 'package:vertical_browser/widgets/search_button.dart';
@@ -22,6 +24,112 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('bottom pill hides while the keyboard is visible',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    expect(find.byType(BottomPill), findsOneWidget);
+
+    // Keyboard up: the pill leaves the tree, and returns when the
+    // keyboard closes.
+    tester.view.viewInsets =
+        const FakeViewPadding(bottom: 300);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pump();
+
+    expect(find.byType(BottomPill), findsNothing);
+
+    tester.view.resetViewInsets();
+    await tester.pump();
+    expect(find.byType(BottomPill), findsOneWidget);
+  });
+
+  /// Answers the native WebView channel in widget tests (there is
+  /// no native side). Returns null for anything not handled, as the
+  /// real side would for a void call.
+  void mockWebView(
+      Future<Object?> Function(MethodCall call) handler) {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      MethodChannel(NativeWebView.channelName),
+      handler,
+    );
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+              MethodChannel(NativeWebView.channelName), null);
+    });
+  }
+
+  testWidgets('back gesture closes the sidebar instead of the app',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+    expect(find.text('ピン留め'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    expect(find.text('ピン留め'), findsNothing);
+    expect(find.byType(BottomPill), findsOneWidget);
+  });
+
+  testWidgets('back gesture goes back in the page when it has history',
+      (WidgetTester tester) async {
+    var wentBack = false;
+    mockWebView((call) async {
+      if (call.method == 'canGoBack') return true;
+      if (call.method == 'goBack') {
+        wentBack = true;
+        return true;
+      }
+      return null;
+    });
+
+    await pumpBrowser(tester);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    expect(wentBack, isTrue);
+    expect(find.byType(BottomPill), findsOneWidget);
+  });
+
+  testWidgets(
+      'back gesture closes the app when there is nowhere to go back to',
+      (WidgetTester tester) async {
+    mockWebView((call) async {
+      if (call.method == 'canGoBack') return false;
+      return null;
+    });
+    // Observe the system pop (SystemNavigator.pop) on the
+    // platform channel — it goes there, not to the navigation
+    // channel, and both use the JSON codec, so the mock must use
+    // JSONMethodCodec too (a standard-codec mock corrupts the
+    // decode). Anything else on the channel returns null, i.e.
+    // "not implemented", exactly as without a mock.
+    var popped = false;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('flutter/platform', JSONMethodCodec()),
+      (call) async {
+        if (call.method == 'SystemNavigator.pop') popped = true;
+        return null;
+      },
+    );
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+              const MethodChannel('flutter/platform', JSONMethodCodec()),
+              null);
+    });
+
+    await pumpBrowser(tester);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    expect(popped, isTrue);
+  });
 
   testWidgets('left pill opens the sidebar with the dense tab list',
       (WidgetTester tester) async {

@@ -225,6 +225,23 @@ class NativeWebView {
     }
   }
 
+  /// Reserves [logicalPixels] of space at the bottom of the native
+  /// WebView (v0.1.16): the WebView is shortened by that much, so a
+  /// page's fixed bottom bar renders above the Flutter bottom pill
+  /// instead of under it. The page only reflows, never reloads.
+  /// 0 while the pill is hidden (sidebar open) or the keyboard is
+  /// up, so the page gets the full height above the keyboard.
+  Future<void> setBottomInset(double logicalPixels) async {
+    try {
+      await _channel.invokeMethod<void>(
+        'setBottomInset',
+        {'inset': logicalPixels},
+      );
+    } on Exception catch (e) {
+      debugPrint('VB_NATIVE_WEBVIEW setBottomInset failed: $e');
+    }
+  }
+
   /// Reports the screen rects (FlutterView coordinates) of the
   /// small overlay widgets that must receive touches, and whether
   /// Flutter currently owns the whole screen (sidebar, voice modal,

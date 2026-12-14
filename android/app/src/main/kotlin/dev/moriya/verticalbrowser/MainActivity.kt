@@ -19,6 +19,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.FlutterActivityLaunchConfigs
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import kotlin.math.roundToInt
 
 /**
  * Hosts the browser WebView natively, outside Flutter's view tree.
@@ -77,7 +78,9 @@ class MainActivity : FlutterActivity() {
         /// Live WebViews kept in the pool (LRU). 3 is ~45MB by the
         /// Meituan shape (~32MB first, ~6.6MB per additional one)
         /// and fits the 4GB moto g05; do not grow it without
-        /// Yosuke's say-so.
+        /// Yosuke's say-so. The warm spare below is a separate
+        /// slot, so the app holds at most 4 WebViews in total
+        /// (3 pooled tabs + 1 spare).
         private const val MAX_POOL_SIZE = 3
     }
 
@@ -93,6 +96,17 @@ class MainActivity : FlutterActivity() {
     /// neither render nor steal touches.
     private val webViewPool =
         LinkedHashMap<String, WebView>(MAX_POOL_SIZE, 0.75f, true)
+
+    /// The warm spare (v0.1.16): one WebView not bound to any tab,
+    /// kept INVISIBLE with about:blank loaded so its renderer is
+    /// already up. Handed to the next tab that needs a WebView, so
+    /// a new tab (e.g. a search result) never pays the cold
+    /// renderer start on this low-spec device. Not in [webViewPool]
+    /// and never shown by [showWebView]; it reports no events to
+    /// Dart until a tab owns it (it gets that tab's client on
+    /// handover). A separate slot from the pool: at most 4 WebViews
+    /// in total (3 pooled tabs + 1 spare).
+    private var warmSpare: WebView? = null
 
     /// Id of the tab whose WebView is currently shown, or null
     /// before the first load.
@@ -119,6 +133,16 @@ class MainActivity : FlutterActivity() {
     /// touch goes to Flutter.
     private var flutterHandlesAllTouches = false
 
+    /// Bottom inset (physical px) reserved for the Flutter bottom
+    /// pill (v0.1.16): the native WebViews are shortened by this
+    /// much so a page's fixed bottom bar (e.g. Google's bottom
+    /// search bar) renders above the pill instead of under it.
+    /// Set by Dart via `setBottomInset` (logical px); 0 while the
+    /// pill is hidden (sidebar open) or the keyboard is up.
+    /// Applied to every pooled WebView; resizing only reflows the
+    /// page, never reloads it.
+    private var bottomInsetPx: Int = 0
+
     private enum class TouchTarget { FLUTTER, WEBVIEW }
 
     /// Target of the gesture currently in progress, fixed at
@@ -138,7 +162,24 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // WebViews are created lazily on the first loadUrl and
-        // attached then; nothing to attach at startup.
+        // attached then; the warm spare below is the exception.
+        // Warm spare: created right after startup so the first new
+        // tab never pays the cold renderer start. Posted so it does
+        // not block the first frame; if a tab needs a WebView
+        // before the post runs, it just creates one cold (the
+        // normal fallback) and the spare arrives right after.
+        // Re-apply the bottom inset when the content view's height
+        // changes (rotation, keyboard resize): the WebViews carry
+        // an explicit pixel height once an inset is set, so they
+        // would otherwise keep the old height. Changing a WebView's
+        // height does not change the content view's height, so this
+        // cannot loop.
+        findViewById<ViewGroup>(android.R.id.content)
+            ?.addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, oldBottom ->
+                if (bottom != oldBottom) applyBottomInset()
+            }
+        findViewById<ViewGroup>(android.R.id.content)
+            ?.post { ensureWarmSpare() }
     }
 
     override fun onPause() {
@@ -414,6 +455,18 @@ class MainActivity : FlutterActivity() {
                         "rects=$flutterTouchRects")
                     result.success(null)
                 }
+                "setBottomInset" -> {
+                    // Logical px from Dart (the pill's measured
+                    // height + its bottom offset + a small margin).
+                    val inset = (call.argument<Double>("inset")
+                        ?: call.argument<Int>("inset")?.toDouble())
+                        ?: 0.0
+                    bottomInsetPx = (inset *
+                        resources.displayMetrics.density)
+                        .roundToInt().coerceAtLeast(0)
+                    applyBottomInset()
+                    result.success(null)
+                }
                 "destroy" -> {
                     destroyAllWebViews()
                     result.success(null)
@@ -427,16 +480,12 @@ class MainActivity : FlutterActivity() {
     private fun activeWebView(): WebView? =
         activeTabId?.let { webViewPool[it] }
 
-    /// Creates one pooled WebView for [tabId]. JavaScript and DOM
-    /// storage match the previous webview_flutter setup; link taps
-    /// navigate in place (shouldOverrideUrlLoading returns false),
-    /// exactly as before. The renderer priority is applied directly
-    /// at creation — no view-hierarchy walk is needed. Events carry
-    /// the tab id so Dart can attribute them to the right tab (a
-    /// pooled WebView may finish a load after its tab was switched
-    /// away from).
+    /// Base WebView shared by tabs and the warm spare: JavaScript
+    /// and DOM storage match the previous webview_flutter setup,
+    /// and the renderer priority is applied directly at creation —
+    /// no view-hierarchy walk is needed.
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createWebView(tabId: String): WebView {
+    private fun newWebView(): WebView {
         val webView = WebView(this)
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
@@ -444,6 +493,15 @@ class MainActivity : FlutterActivity() {
             WebView.RENDERER_PRIORITY_BOUND,
             true,
         )
+        return webView
+    }
+
+    /// Attaches the tab's event-reporting client: link taps navigate
+    /// in place (shouldOverrideUrlLoading returns false), exactly
+    /// as with webview_flutter. Events carry the tab id so Dart can
+    /// attribute them to the right tab (a pooled WebView may finish
+    /// a load after its tab was switched away from).
+    private fun attachTabClient(webView: WebView, tabId: String) {
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
                 view: WebView,
@@ -506,8 +564,44 @@ class MainActivity : FlutterActivity() {
                 )
             }
         }
+    }
+
+    /// Creates one pooled WebView for [tabId].
+    private fun createWebView(tabId: String): WebView {
+        val webView = newWebView()
+        attachTabClient(webView, tabId)
         Log.i(TAG, "native WebView created for tab=$tabId")
         return webView
+    }
+
+    /// Creates the warm spare if there is none: a WebView with
+    /// about:blank loaded so its renderer is already up, attached
+    /// behind the FlutterView but INVISIBLE and paused, so it
+    /// neither renders nor steals touches. It carries only a
+    /// minimal client (renderer death → reload); the tab's
+    /// event-reporting client is attached on handover, so Dart
+    /// never sees events for a tab that does not own it yet.
+    /// Idempotent; safe to call from posted runnables.
+    private fun ensureWarmSpare() {
+        if (warmSpare != null || isFinishing || isDestroyed) return
+        val spare = newWebView()
+        spare.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(
+                view: WebView,
+                detail: RenderProcessGoneDetail,
+            ): Boolean {
+                Log.i(TAG, "warm spare render process gone " +
+                    "(didCrash=${detail.didCrash()}), reloading")
+                view.reload()
+                return true
+            }
+        }
+        attachWebView(spare)
+        spare.visibility = View.INVISIBLE
+        spare.loadUrl("about:blank")
+        spare.onPause()
+        warmSpare = spare
+        Log.i(TAG, "warm spare created")
     }
 
     /// Returns the tab's WebView, creating it on first use. When
@@ -517,6 +611,30 @@ class MainActivity : FlutterActivity() {
     /// entry to the most-recent end, so a lookup is also a use.
     private fun getOrCreateWebView(tabId: String): WebView {
         webViewPool[tabId]?.let { return it }
+        // Warm spare first: handing over the already-warm WebView
+        // (renderer up, about:blank loaded) makes a new tab show
+        // without the cold renderer start. The spare is a separate
+        // slot (total max 4: 3 pooled tabs + 1 spare), so if the
+        // pool is already full the LRU tab is evicted first, the
+        // usual way, keeping the pool at 3. The next spare is
+        // started in the background right after the handover
+        // (posted, so it never blocks this tab's load).
+        warmSpare?.let { spare ->
+            warmSpare = null
+            if (webViewPool.size >= MAX_POOL_SIZE) {
+                val lruId = webViewPool.keys.firstOrNull()
+                if (lruId != null) {
+                    Log.i(TAG, "pool full, evicting LRU tab=$lruId")
+                    destroyWebView(lruId)
+                }
+            }
+            attachTabClient(spare, tabId)
+            webViewPool[tabId] = spare
+            Log.i(TAG, "warm spare handed to tab=$tabId")
+            findViewById<ViewGroup>(android.R.id.content)
+                ?.post { ensureWarmSpare() }
+            return spare
+        }
         if (webViewPool.size >= MAX_POOL_SIZE) {
             val lruId = webViewPool.keys.firstOrNull()
             if (lruId != null) {
@@ -565,7 +683,42 @@ class MainActivity : FlutterActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
+        applyBottomInset()
         Log.i(TAG, "native WebView attached behind FlutterView")
+    }
+
+    /// Shortens every pooled WebView — and the warm spare, so it
+    /// is already the right height when handed to a tab — by
+    /// [bottomInsetPx] so the page's fixed bottom bar clears the
+    /// Flutter bottom pill. Resizing only reflows the page (no
+    /// reload). A no-op until the content view has a height;
+    /// retried once laid out.
+    private fun applyBottomInset() {
+        val content = findViewById<ViewGroup>(android.R.id.content) ?: return
+        val contentHeight = content.height
+        if (contentHeight <= 0) {
+            if (!isFinishing && !isDestroyed) {
+                content.post { applyBottomInset() }
+            }
+            return
+        }
+        val height = (contentHeight - bottomInsetPx).coerceAtLeast(1)
+        for ((_, webView) in webViewPool) {
+            val lp = webView.layoutParams
+            if (lp != null && lp.height != height) {
+                lp.height = height
+                webView.layoutParams = lp
+            }
+        }
+        warmSpare?.let { spare ->
+            val lp = spare.layoutParams
+            if (lp != null && lp.height != height) {
+                lp.height = height
+                spare.layoutParams = lp
+            }
+        }
+        Log.i(TAG, "bottom inset ${bottomInsetPx}px, " +
+            "webView height $height")
     }
 
     /// Destroys one tab's WebView and drops it from the pool. A
@@ -582,6 +735,12 @@ class MainActivity : FlutterActivity() {
     private fun destroyAllWebViews() {
         val ids = webViewPool.keys.toList()
         for (id in ids) destroyWebView(id)
+        warmSpare?.let { spare ->
+            warmSpare = null
+            (spare.parent as? ViewGroup)?.removeView(spare)
+            spare.destroy()
+            Log.i(TAG, "warm spare destroyed")
+        }
         activeTabId = null
     }
 }
