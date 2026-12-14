@@ -73,6 +73,72 @@ void main() {
     expect(find.text('新しいタブ'), findsWidgets);
   });
 
+  testWidgets('long-press on a tab row opens the tab menu',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.text('Flutter documentation'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('ピン留めする'), findsOneWidget);
+    expect(find.text('タブを閉じる'), findsOneWidget);
+    expect(find.text('タブを複製する'), findsOneWidget);
+    expect(find.text('URLをコピー'), findsOneWidget);
+    expect(find.text('共有'), findsOneWidget);
+
+    // Tapping outside the menu closes only the menu; the sidebar
+    // stays open.
+    await tester.tapAt(const Offset(700, 100));
+    await tester.pumpAndSettle();
+    expect(find.text('ピン留めする'), findsNothing);
+    expect(find.text('ピン留め'), findsOneWidget);
+  });
+
+  testWidgets('pin toggle from the menu flips and reflects state',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.text('Flutter documentation'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ピン留めする'));
+    await tester.pumpAndSettle();
+
+    // Sidebar stays open after the toggle.
+    expect(find.text('ピン留め'), findsOneWidget);
+    expect(find.text('Flutter documentation'), findsWidgets);
+
+    // Long-press again: the item now offers to unpin.
+    await tester.longPress(find.text('Flutter documentation').first);
+    await tester.pumpAndSettle();
+    expect(find.text('ピン留めを外す'), findsOneWidget);
+    expect(find.text('ピン留めする'), findsNothing);
+  });
+
+  testWidgets('duplicate from the menu inserts a copy and activates it',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.text('Flutter documentation'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('タブを複製する'));
+    await tester.pumpAndSettle();
+
+    // Sidebar closed, the copy active (same title as the source).
+    expect(find.text('ピン留め'), findsNothing);
+    expect(find.text('Flutter documentation'), findsWidgets);
+
+    // The list grew by one.
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+    expect(find.text('タブ（5）'), findsOneWidget);
+  });
+
   testWidgets('settings button opens the settings screen',
       (WidgetTester tester) async {
     await pumpBrowser(tester);

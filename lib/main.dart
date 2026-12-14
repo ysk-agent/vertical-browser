@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'models.dart';
@@ -478,6 +479,71 @@ class _BrowserScreenState extends State<BrowserScreen> {
     });
   }
 
+  /// Toggles a tab's pin from the long-press menu. The sidebar
+  /// stays open: the tab just moves between the Pinned and Today
+  /// layers in place.
+  void _togglePinTab(String id) {
+    final tab = _tabs.firstWhere((t) => t.id == id,
+        orElse: () => _activeTab);
+    setState(() => tab.pinned = !tab.pinned);
+  }
+
+  /// Duplicates a tab from the long-press menu: a copy with the
+  /// same URL, title, and subpages (fresh ids), inserted right
+  /// after the original and made active. The sidebar closes, like
+  /// selecting a tab.
+  void _duplicateTab(String id) {
+    final index = _tabs.indexWhere((t) => t.id == id);
+    if (index < 0) return;
+    final src = _tabs[index];
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final copy = BrowserTab(
+      id: 'copy-$stamp',
+      title: src.title,
+      url: src.url,
+      pinned: src.pinned,
+      subpages: src.subpages
+          .map((s) => SubPage(
+                id: '${s.id}-copy-$stamp',
+                title: s.title,
+                url: s.url,
+              ))
+          .toList(),
+      activeSubpage: src.activeSubpage,
+    );
+    setState(() {
+      _tabs.insert(index + 1, copy);
+      _activeTabId = copy.id;
+      _sidebarOpen = false;
+      _ensureWebView();
+    });
+  }
+
+  /// Copies a tab's current URL to the clipboard from the
+  /// long-press menu, with a small confirmation. The clipboard call
+  /// is best-effort (it throws without a platform side, e.g. in
+  /// widget tests) — the SnackBar still confirms.
+  Future<void> _copyTabUrl(String id) async {
+    final tab = _tabs.firstWhere((t) => t.id == id,
+        orElse: () => _activeTab);
+    try {
+      await Clipboard.setData(ClipboardData(text: tab.activeUrl));
+    } catch (_) {
+      // Clipboard unavailable: still confirm below.
+    }
+    if (!mounted) return;
+    _showSnack('URLをコピーしました');
+  }
+
+  /// Shares a tab's URL with Android's share sheet from the
+  /// long-press menu (MethodChannel ACTION_SEND, no new
+  /// dependency).
+  void _shareTabUrl(String id) {
+    final tab = _tabs.firstWhere((t) => t.id == id,
+        orElse: () => _activeTab);
+    unawaited(_nativeWebView.shareUrl(tab.activeUrl));
+  }
+
   void _selectProject(String id) {
     setState(() => _activeProjectId = id);
     // Search history is per Project: reload it for the new project.
@@ -689,6 +755,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
               onDeleteTab: _deleteTab,
               onRestoreHistory: _restoreHistory,
               onAddTab: _addTab,
+              onTogglePinTab: _togglePinTab,
+              onDuplicateTab: _duplicateTab,
+              onCopyTabUrl: _copyTabUrl,
+              onShareTabUrl: _shareTabUrl,
               restorableHistory: _closedTabs.keys.toSet(),
               onOpenSettings: () {
                 setState(() => _sidebarOpen = false);

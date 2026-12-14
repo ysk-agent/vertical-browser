@@ -1,6 +1,7 @@
 package dev.moriya.verticalbrowser
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
@@ -379,6 +380,21 @@ class MainActivity : FlutterActivity() {
                             if (visible) View.VISIBLE else View.GONE
                     }
                     result.success(null)
+                }
+                "shareUrl" -> {
+                    // No share_plus dependency: the plugin would
+                    // fire the same ACTION_SEND Intent underneath.
+                    val url = call.argument<String>("url")
+                    if (url == null) {
+                        result.error("NO_URL", "url is required", null)
+                    } else {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, url)
+                        }
+                        startActivity(Intent.createChooser(intent, null))
+                        result.success(null)
+                    }
                 }
                 "setTouchRegions" -> {
                     flutterHandlesAllTouches =

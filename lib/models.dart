@@ -32,7 +32,7 @@ class BrowserTab {
   final String id;
   String title;
   final String url;
-  final bool pinned;
+  bool pinned;
   TabState state;
   final List<SubPage> subpages;
   int activeSubpage;

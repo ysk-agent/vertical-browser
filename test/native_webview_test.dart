@@ -91,6 +91,20 @@ void main() {
     expect(seenTabId, 'tab-1');
   });
 
+  test('shareUrl sends the url and returns true', () async {
+    var seenUrl = '';
+    mockHandler((call) async {
+      expect(call.method, 'shareUrl');
+      seenUrl = call.arguments['url'] as String;
+      return null;
+    });
+
+    final ok = await NativeWebView()
+        .shareUrl('https://zen-browser.app');
+    expect(ok, isTrue);
+    expect(seenUrl, 'https://zen-browser.app');
+  });
+
   test('goBack returns the native result', () async {
     mockHandler((call) async {
       expect(call.method, 'goBack');

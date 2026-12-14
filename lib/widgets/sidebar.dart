@@ -187,10 +187,19 @@ class SwipeToDeleteTabRow extends StatefulWidget {
     super.key,
     required this.child,
     required this.onDelete,
+    this.onLongPress,
   });
 
   final Widget child;
   final VoidCallback onDelete;
+
+  /// Long-press on the row (e.g. to open the tab menu). Fired with
+  /// the press's global position so the menu can open near the row.
+  /// Distinct from the swipe: a long-press needs a still finger for
+  /// ~500ms, a delete swipe needs clear rightward movement — the
+  /// gesture arena sorts them out, and the raw Listener tracking
+  /// below does not participate in it.
+  final ValueChanged<Offset>? onLongPress;
 
   @override
   State<SwipeToDeleteTabRow> createState() => _SwipeToDeleteTabRowState();
@@ -319,7 +328,14 @@ class _SwipeToDeleteTabRowState extends State<SwipeToDeleteTabRow>
   @override
   Widget build(BuildContext context) {
     final reveal = _dragDx >= _confirmDx ? 1.0 : _dragDx / _confirmDx;
-    return Listener(
+    return GestureDetector(
+      onLongPressStart: widget.onLongPress == null
+          ? null
+          : (details) {
+              if (_dismissing) return;
+              widget.onLongPress!(details.globalPosition);
+            },
+      child: Listener(
       onPointerDown: _onPointerDown,
       onPointerMove: _onPointerMove,
       onPointerUp: _onPointerUp,
@@ -358,6 +374,7 @@ class _SwipeToDeleteTabRowState extends State<SwipeToDeleteTabRow>
           ),
         ],
       ),
+      ),
     );
   }
 }
@@ -393,6 +410,10 @@ class SidebarOverlay extends StatefulWidget {
     required this.onDeleteTab,
     required this.onRestoreHistory,
     required this.onAddTab,
+    required this.onTogglePinTab,
+    required this.onDuplicateTab,
+    required this.onCopyTabUrl,
+    required this.onShareTabUrl,
     this.restorableHistory = const {},
     required this.history,
   });
@@ -427,6 +448,22 @@ class SidebarOverlay extends StatefulWidget {
 
   /// Adds a new blank tab (the + button in the tab list header).
   final VoidCallback onAddTab;
+
+  /// Toggles the tab's pin (long-press menu). The sidebar stays
+  /// open after the toggle.
+  final ValueChanged<String> onTogglePinTab;
+
+  /// Duplicates the tab (long-press menu): a copy right after the
+  /// original, made active.
+  final ValueChanged<String> onDuplicateTab;
+
+  /// Copies the tab's current URL to the clipboard (long-press
+  /// menu).
+  final ValueChanged<String> onCopyTabUrl;
+
+  /// Shares the tab's URL with Android's share sheet (long-press
+  /// menu).
+  final ValueChanged<String> onShareTabUrl;
 
   /// History entries that can be restored (a closed tab was stored
   /// for them). Seed entries have no stored tab and do nothing.
@@ -500,6 +537,59 @@ class _SidebarOverlayState extends State<SidebarOverlay>
     _slide.reverse().then((_) {
       if (mounted) widget.onClose();
     });
+  }
+
+  /// Long-press menu for a tab row, opened near the row. Choosing
+  /// an item runs it and closes the menu; tapping outside closes
+  /// only the menu (showMenu's own route), leaving the sidebar
+  /// open. The pin item reflects the tab's state.
+  Future<void> _showTabMenu(BrowserTab tab, Offset position) async {
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    final size = overlay?.size ?? MediaQuery.of(context).size;
+    final result = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        position.dx,
+        position.dy,
+        size.width - position.dx,
+        size.height - position.dy,
+      ),
+      items: [
+        PopupMenuItem(
+          value: 'pin',
+          child: Text(tab.pinned ? 'ピン留めを外す' : 'ピン留めする'),
+        ),
+        const PopupMenuItem(
+          value: 'close',
+          child: Text('タブを閉じる'),
+        ),
+        const PopupMenuItem(
+          value: 'duplicate',
+          child: Text('タブを複製する'),
+        ),
+        const PopupMenuItem(
+          value: 'copy',
+          child: Text('URLをコピー'),
+        ),
+        const PopupMenuItem(
+          value: 'share',
+          child: Text('共有'),
+        ),
+      ],
+    );
+    switch (result) {
+      case 'pin':
+        widget.onTogglePinTab(tab.id);
+      case 'close':
+        widget.onDeleteTab(tab.id);
+      case 'duplicate':
+        widget.onDuplicateTab(tab.id);
+      case 'copy':
+        widget.onCopyTabUrl(tab.id);
+      case 'share':
+        widget.onShareTabUrl(tab.id);
+    }
   }
 
   BrowserTab get _activeTab =>
@@ -748,6 +838,8 @@ class _SidebarOverlayState extends State<SidebarOverlay>
                                       key: ValueKey('delete-${t.id}'),
                                       onDelete: () =>
                                           widget.onDeleteTab(t.id),
+                                      onLongPress: (pos) =>
+                                          _showTabMenu(t, pos),
                                       child: TabRow(
                                         title: t.title,
                                         domain: t.domain,
@@ -771,6 +863,8 @@ class _SidebarOverlayState extends State<SidebarOverlay>
                                       key: ValueKey('delete-${t.id}'),
                                       onDelete: () =>
                                           widget.onDeleteTab(t.id),
+                                      onLongPress: (pos) =>
+                                          _showTabMenu(t, pos),
                                       child: TabRow(
                                         title: t.title,
                                         domain: t.domain,

@@ -197,6 +197,20 @@ class NativeWebView {
     }
   }
 
+  /// Shares [url] with Android's share sheet (ACTION_SEND). The
+  /// native side opens the chooser; no new dependency (share_plus
+  /// would do the same Intent underneath). Returns false when the
+  /// call could not be delivered.
+  Future<bool> shareUrl(String url) async {
+    try {
+      await _channel.invokeMethod<void>('shareUrl', {'url': url});
+      return true;
+    } on Exception catch (e) {
+      debugPrint('VB_NATIVE_WEBVIEW shareUrl failed: $e');
+      return false;
+    }
+  }
+
   /// Shows or hides the native WebView. Hiding is for opaque routes
   /// pushed on top of the browser (e.g. the settings screen), so
   /// the WebView does not keep rendering behind them.
