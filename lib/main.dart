@@ -9,6 +9,7 @@ import 'native_webview.dart';
 import 'ripgrep.dart';
 import 'search.dart';
 import 'settings.dart';
+import 'tab_store.dart';
 import 'widgets/pills.dart';
 import 'widgets/project_sheet.dart';
 import 'widgets/search_button.dart';
@@ -121,6 +122,12 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   bool _sidebarOpen = false;
   AgentJob? _agentJob;
+
+  /// True once the stored tabs have been loaded (or determined
+  /// absent). [_persistTabs] is a no-op until then, so the seeds can
+  /// never clobber a stored list at startup before the restore has
+  /// had its chance.
+  bool _tabsLoaded = false;
 
   /// Every UI setting in one snapshot. Loaded from SharedPreferences
   /// at startup; every change is persisted (and logged for adb
@@ -251,6 +258,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         if (tab.isSearchTab) return;
         final title = newTitle;
         setState(() => tab.title = title);
+        _persistTabs();
       });
     };
     _nativeWebView.onUrlChanged = (tabId, url) {
@@ -264,6 +272,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     _ensureWebView();
     _loadSettings();
     _loadSearchHistory();
+    _loadTabs();
     // Best-effort: make the bundled ripgrep usable for the agent's
     // search-MD tool. Never fatal: a missing binary only logs
     // `RG_SEARCH unavailable: ...` (visible in `adb logcat`).
@@ -281,6 +290,36 @@ class _BrowserScreenState extends State<BrowserScreen> {
     final loaded = await VbSettingsStore.load();
     if (!mounted) return;
     setState(() => _settings = loaded);
+  }
+
+  /// Restores persisted tabs (v0.1.17): when stored tabs exist they
+  /// replace the seeds, so tabs survive a restart. First launch (or
+  /// a corrupt store) keeps the seeds. The active tab follows the
+  /// stored id, falling back to the first tab when that id is gone.
+  /// Marks [_tabsLoaded] either way, so [_persistTabs] may run
+  /// after this.
+  Future<void> _loadTabs() async {
+    final stored = await TabStore.load();
+    _tabsLoaded = true;
+    if (!mounted) return;
+    if (stored == null) return;
+    setState(() {
+      _tabs = stored.tabs;
+      _activeTabId = stored.tabs.any((t) => t.id == stored.activeTabId)
+          ? stored.activeTabId
+          : stored.tabs.first.id;
+    });
+    _ensureWebView();
+  }
+
+  /// Persists the tabs (v0.1.17): every tab change — open, close,
+  /// select, pin, duplicate, navigate, retitle — writes the whole
+  /// list to SharedPreferences (`vb_tabs`), so the next launch
+  /// restores it. Fire-and-forget: a slow write must never block
+  /// the UI. No-op until [_loadTabs] has run.
+  void _persistTabs() {
+    if (!_tabsLoaded) return;
+    unawaited(TabStore.save(_tabs, _activeTabId));
   }
 
   /// Persists [next], logging one `VB_SETTINGS key=value` line per
@@ -325,6 +364,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     if (!tab.applyNavigation(url)) return;
     if (!mounted) return;
     setState(() {});
+    _persistTabs();
   }
 
   /// Ensures the active tab's URL is shown in its pooled WebView.
@@ -459,6 +499,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       _sidebarOpen = false;
       _ensureWebView();
     });
+    _persistTabs();
   }
 
   void _selectSubpage(int index) {
@@ -466,6 +507,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       _activeTab.activeSubpage = index;
       _ensureWebView();
     });
+    _persistTabs();
   }
 
   /// Deletes a tab (right swipe on its row). The tab lands in the
@@ -504,6 +546,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         _ensureWebView();
       }
     });
+    _persistTabs();
     // The first delete teaches the gesture; the hint never shows
     // again after that.
     if (!_settings.deleteHintShown) {
@@ -539,6 +582,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       _sidebarOpen = false;
       _ensureWebView();
     });
+    _persistTabs();
   }
 
   /// Adds a new blank tab from the sidebar + button: at the top of
@@ -585,6 +629,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       _sidebarOpen = false;
       _ensureWebView();
     });
+    _persistTabs();
   }
 
   /// Toggles a tab's pin from the long-press menu. The sidebar
@@ -594,6 +639,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     final tab = _tabs.firstWhere((t) => t.id == id,
         orElse: () => _activeTab);
     setState(() => tab.pinned = !tab.pinned);
+    _persistTabs();
   }
 
   /// Duplicates a tab from the long-press menu: a copy with the
@@ -626,6 +672,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       _sidebarOpen = false;
       _ensureWebView();
     });
+    _persistTabs();
   }
 
   /// Copies a tab's current URL to the clipboard from the

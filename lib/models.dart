@@ -15,6 +15,14 @@ class SubPage {
   final String id;
   final String title;
   String url;
+
+  Map<String, Object?> toJson() => {'id': id, 'title': title, 'url': url};
+
+  static SubPage fromJson(Map<String, dynamic> json) => SubPage(
+        id: json['id'] as String,
+        title: json['title'] as String? ?? '',
+        url: json['url'] as String? ?? 'about:blank',
+      );
 }
 
 class BrowserTab {
@@ -80,6 +88,63 @@ class BrowserTab {
     url = newUrl;
     subpages[activeSubpage].url = newUrl;
     return true;
+  }
+
+  /// Serializes the tab for [TabStore]: id, title, URL, search
+  /// query, pin, state, subpages, and the active subpage.
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'title': title,
+        'url': url,
+        'searchQuery': searchQuery,
+        'pinned': pinned,
+        'state': state.name,
+        'subpages': subpages.map((s) => s.toJson()).toList(),
+        'activeSubpage': activeSubpage,
+      };
+
+  /// Parses a tab back from [TabStore], or null when the shape is
+  /// unusable (missing id or URL). Unknown state names fall back to
+  /// [TabState.loaded]; an out-of-range active subpage is clamped;
+  /// a missing subpage list rebuilds the single main page.
+  static BrowserTab? fromJson(Map<String, dynamic> json) {
+    try {
+      final id = json['id'];
+      final url = json['url'];
+      if (id is! String || url is! String) return null;
+      final subs = <SubPage>[];
+      final rawSubs = json['subpages'];
+      if (rawSubs is List) {
+        for (final s in rawSubs) {
+          if (s is Map<String, dynamic>) {
+            subs.add(SubPage.fromJson(s));
+          } else if (s is Map) {
+            subs.add(SubPage.fromJson(Map<String, dynamic>.from(s)));
+          }
+        }
+      }
+      final stateName = json['state'] as String?;
+      final state = stateName == null
+          ? TabState.loaded
+          : TabState.values.firstWhere(
+              (v) => v.name == stateName,
+              orElse: () => TabState.loaded,
+            );
+      final maxSub = subs.isEmpty ? 0 : subs.length - 1;
+      final active = json['activeSubpage'] as int? ?? 0;
+      return BrowserTab(
+        id: id,
+        title: json['title'] as String? ?? url,
+        url: url,
+        searchQuery: json['searchQuery'] as String?,
+        pinned: json['pinned'] as bool? ?? false,
+        state: state,
+        subpages: subs.isEmpty ? null : subs,
+        activeSubpage: active < 0 ? 0 : (active > maxSub ? maxSub : active),
+      );
+    } catch (_) {
+      return null;
+    }
   }
 }
 
