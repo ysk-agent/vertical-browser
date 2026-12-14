@@ -392,6 +392,7 @@ class SidebarOverlay extends StatefulWidget {
     required this.onOpenSettings,
     required this.onDeleteTab,
     required this.onRestoreHistory,
+    required this.onAddTab,
     this.restorableHistory = const {},
     required this.history,
   });
@@ -423,6 +424,9 @@ class SidebarOverlay extends StatefulWidget {
 
   /// Restores a tab closed earlier, by its history display string.
   final ValueChanged<String> onRestoreHistory;
+
+  /// Adds a new blank tab (the + button in the tab list header).
+  final VoidCallback onAddTab;
 
   /// History entries that can be restored (a closed tab was stored
   /// for them). Seed entries have no stored tab and do nothing.
@@ -664,6 +668,11 @@ class _SidebarOverlayState extends State<SidebarOverlay>
                               ),
                             ),
                             const Spacer(),
+                            IconButton(
+                              icon: const Icon(Icons.add, size: 20),
+                              tooltip: '新しいタブ',
+                              onPressed: widget.onAddTab,
+                            ),
                             IconButton(
                               icon: const Icon(Icons.settings, size: 20),
                               tooltip: '設定',

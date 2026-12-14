@@ -135,7 +135,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
   /// Last URL loaded into the native WebView. Skips reloading the
   /// same URL, and guards the page-finished handler against stale
   /// finishes from a previous navigation.
-  String? _loadedUrl;
+  /// Last URL each tab's pooled WebView is on (tab id -> URL).
+  /// With the pool, every tab keeps its own WebView and its own
+  /// current URL: the single-`_loadedUrl` form from the
+  /// single-WebView days cannot tell which tab a navigation
+  /// belongs to. Used to skip reloading the same URL and to ignore
+  /// stale `onPageFinished` events from a previous navigation.
+  final Map<String, String> _loadedUrls = {};
 
   /// Title fetch for the current load, deferred until the page
   /// settles (see [DeferredTitleFetch]). One fetch per load, max.
@@ -178,23 +184,27 @@ class _BrowserScreenState extends State<BrowserScreen> {
     _tabs = seedTabs();
     _activeProjectId = _projects.first.id;
     _activeTabId = _tabs.first.id;
-    _nativeWebView.onPageStarted = (url) {
+    _nativeWebView.onPageStarted = (tabId, url) {
       // A new navigation starts: drop any title fetch pending for
       // the previous page and allow the new load to fetch. The
       // WebView may have navigated itself (a link tap), so the
-      // loaded URL is updated here too.
+      // loaded URL is updated here too. Events for a pooled tab
+      // that is not active (a load finishing after its tab was
+      // switched away from) only update that tab's URL, never the
+      // active tab's state — and must not reset the active tab's
+      // pending title fetch.
+      _loadedUrls[tabId] = url;
+      if (!mounted || tabId != _activeTabId) return;
       _titleFetch.reset();
-      _loadedUrl = url;
-      if (!mounted) return;
       final tab = _activeTab;
       if (tab.state != TabState.loading) {
         setState(() => tab.state = TabState.loading);
       }
     };
-    _nativeWebView.onPageFinished = (url) {
-      if (!mounted) return;
+    _nativeWebView.onPageFinished = (tabId, url) {
+      if (!mounted || tabId != _activeTabId) return;
       // Ignore a stale finish from a previous navigation.
-      if (url != _loadedUrl) return;
+      if (url != _loadedUrls[tabId]) return;
       final tab = _activeTab;
       // State only, no JavaScript yet: the title fetch is deferred
       // through [_titleFetch] so the platform-channel round trip
@@ -271,18 +281,39 @@ class _BrowserScreenState extends State<BrowserScreen> {
       (p) => p.id == _activeProjectId,
       orElse: () => _projects.first);
 
-  /// Ensures the active tab's URL is loaded into the native
-  /// WebView. Called from initState and from tab/subpage selection
-  /// only — never from build(), so a rebuild can no longer
-  /// re-trigger a load. This is the only place that loads a URL,
-  /// and it skips reloading the same URL.
+  /// Ensures the active tab's URL is shown in its pooled WebView.
+  /// Called from initState and from tab/subpage selection only —
+  /// never from build(), so a rebuild can no longer re-trigger a
+  /// load. When the tab already has a pooled WebView on this URL,
+  /// the switch is just show/hide (instant, no reload); otherwise
+  /// the URL is loaded into the tab's WebView, creating it first
+  /// (evicting the LRU tab when the pool is full). The still-active
+  /// guard after each await keeps a rapid tab switch from loading
+  /// a tab the user already left.
   void _ensureWebView() {
     if (!widget.enableWebView) return;
     final tab = _activeTab;
-    if (_loadedUrl == tab.activeUrl) return;
-    _loadedUrl = tab.activeUrl;
+    unawaited(_ensureWebViewAsync(tab.id, tab.activeUrl));
+  }
+
+  Future<void> _ensureWebViewAsync(String tabId, String url) async {
+    if (await _nativeWebView.showTab(tabId, url)) {
+      if (!mounted || _activeTabId != tabId) return;
+      _loadedUrls[tabId] = url;
+      _titleFetch.reset();
+      return;
+    }
+    if (!mounted ||
+        _activeTabId != tabId ||
+        _activeTab.activeUrl != url) {
+      return;
+    }
+    // Same URL already loading/loaded in this tab's WebView (e.g.
+    // a rebuild re-ran _ensureWebView): nothing to do.
+    if (_loadedUrls[tabId] == url) return;
+    _loadedUrls[tabId] = url;
     _titleFetch.reset();
-    unawaited(_nativeWebView.loadUrl(tab.activeUrl));
+    await _nativeWebView.loadUrl(tabId, url);
   }
 
   /// Reports the Flutter touch regions to Kotlin after layout, so
@@ -398,6 +429,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
     if (!_settings.deleteHintShown) {
       _applySettings(_settings.copyWith(deleteHintShown: true));
     }
+    // Free the pool slot at once instead of waiting for LRU
+    // eviction. A no-op on the native side when the tab never had
+    // a WebView.
+    unawaited(_nativeWebView.destroyTab(id));
   }
 
   /// Restores a tab closed by a right swipe, from its history row.
@@ -414,6 +449,35 @@ class _BrowserScreenState extends State<BrowserScreen> {
     });
   }
 
+  /// Adds a new blank tab from the sidebar + button: appended at
+  /// the end of the tab list (bottom of Today, never pinned), made
+  /// active, sidebar closed. Same flow as [_restoreHistory]. The
+  /// new tab is a pool member like any other: its WebView is
+  /// created on first load, evicting the LRU tab if the pool is
+  /// full.
+  void _addTab() {
+    _openNewTab(title: '新しいタブ', url: 'about:blank');
+  }
+
+  /// Opens a new tab with the given title and URL, appended at the
+  /// end of the tab list (bottom of Today, never pinned), made
+  /// active, sidebar closed. Used by [_addTab] (blank tab) and by
+  /// [_doSmartSearch] (search results open in their own tab, not
+  /// as a subpage of the current tab).
+  void _openNewTab({required String title, required String url}) {
+    final fresh = BrowserTab(
+      id: 'new-${DateTime.now().millisecondsSinceEpoch}',
+      title: title,
+      url: url,
+    );
+    setState(() {
+      _tabs.add(fresh);
+      _activeTabId = fresh.id;
+      _sidebarOpen = false;
+      _ensureWebView();
+    });
+  }
+
   void _selectProject(String id) {
     setState(() => _activeProjectId = id);
     // Search history is per Project: reload it for the new project.
@@ -421,10 +485,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
   }
 
   /// Runs a smart search: the Google search URL — or AI Mode with
-  /// udm=50 — opens as a new subpage of the current tab. That follows
-  /// the tab = main + subpages structure: a search stacks inside the
-  /// tab instead of opening a new tab, so the page behind it stays
-  /// one swipe (bottom pill) away.
+  /// udm=50 — opens in a new tab, not as a subpage of the current
+  /// tab. The search result is its own tab (title `検索: <query>`)
+  /// so the page behind it stays intact and the result can be
+  /// switched to like any other tab.
   ///
   /// The history write is fire-and-forget: the page opens at once,
   /// without waiting for SharedPreferences I/O (the record is still
@@ -436,21 +500,14 @@ class _BrowserScreenState extends State<BrowserScreen> {
     unawaited(SearchHistory.record(trimmed, mode,
         projectId: _activeProjectId));
     final url = buildGoogleSearchUrl(trimmed, mode: mode);
-    final tab = _activeTab;
-    tab.subpages.add(SubPage(
-      id: 'search-${DateTime.now().millisecondsSinceEpoch}',
-      title: '検索: $trimmed',
-      url: url.toString(),
-    ));
     setState(() {
       _searchHistory = [
         trimmed,
         ..._searchHistory.where((h) => h != trimmed),
       ].take(SearchHistory.maxEntries).toList();
       _lastSearchMode = mode;
-      tab.activeSubpage = tab.subpages.length - 1;
-      _ensureWebView();
     });
+    _openNewTab(title: '検索: $trimmed', url: url.toString());
   }
 
   /// Opens the smart search sheet with the current history and the
@@ -631,6 +688,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
               onSettingsChanged: _applySettings,
               onDeleteTab: _deleteTab,
               onRestoreHistory: _restoreHistory,
+              onAddTab: _addTab,
               restorableHistory: _closedTabs.keys.toSet(),
               onOpenSettings: () {
                 setState(() => _sidebarOpen = false);

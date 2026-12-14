@@ -28,25 +28,67 @@ void main() {
     expect(NativeWebView.channelName, channelName);
   });
 
-  test('loadUrl sends the url and returns true', () async {
+  test('loadUrl sends tabId and url and returns true', () async {
+    var seenTabId = '';
     var seenUrl = '';
     mockHandler((call) async {
       expect(call.method, 'loadUrl');
+      seenTabId = call.arguments['tabId'] as String;
       seenUrl = call.arguments['url'] as String;
       return true;
     });
 
     final ok = await NativeWebView()
-        .loadUrl('https://zen-browser.app');
+        .loadUrl('tab-1', 'https://zen-browser.app');
     expect(ok, isTrue);
+    expect(seenTabId, 'tab-1');
     expect(seenUrl, 'https://zen-browser.app');
   });
 
   test('loadUrl returns false when the native side is missing', () async {
     // No mock handler installed: the call throws
     // MissingPluginException, which loadUrl turns into false.
-    final ok = await NativeWebView().loadUrl('https://zen-browser.app');
+    final ok =
+        await NativeWebView().loadUrl('tab-1', 'https://zen-browser.app');
     expect(ok, isFalse);
+  });
+
+  test('showTab returns the native result', () async {
+    mockHandler((call) async {
+      expect(call.method, 'showTab');
+      expect(call.arguments['tabId'], 'tab-1');
+      expect(call.arguments['url'], 'https://zen-browser.app');
+      return true;
+    });
+    expect(
+      await NativeWebView().showTab('tab-1', 'https://zen-browser.app'),
+      isTrue,
+    );
+
+    mockHandler((call) async => false);
+    expect(
+      await NativeWebView().showTab('tab-1', 'https://zen-browser.app'),
+      isFalse,
+    );
+  });
+
+  test('showTab returns false when the native side is missing', () async {
+    expect(
+      await NativeWebView().showTab('tab-1', 'https://zen-browser.app'),
+      isFalse,
+    );
+  });
+
+  test('destroyTab sends the tab id', () async {
+    var seenTabId = '';
+    mockHandler((call) async {
+      expect(call.method, 'destroyTab');
+      seenTabId = call.arguments['tabId'] as String;
+      return null;
+    });
+
+    await NativeWebView().destroyTab('tab-1');
+    expect(seenTabId, 'tab-1');
   });
 
   test('goBack returns the native result', () async {
@@ -98,19 +140,23 @@ void main() {
     expect(seen?['rects'], isEmpty);
   });
 
-  test('incoming page events fire the Dart callbacks', () async {
+  test('incoming page events fire the Dart callbacks with tab id',
+      () async {
     final webView = NativeWebView();
     final started = <String>[];
     final finished = <String>[];
-    webView.onPageStarted = started.add;
-    webView.onPageFinished = finished.add;
+    webView.onPageStarted =
+        (tabId, url) => started.add('$tabId:$url');
+    webView.onPageFinished =
+        (tabId, url) => finished.add('$tabId:$url');
 
     // Simulate Kotlin invoking a method on Dart: encode the call
     // and feed it to the binary messenger as a platform message.
     const codec = StandardMethodCodec();
-    Future<void> sendFromNative(String method, String url) async {
+    Future<void> sendFromNative(
+        String method, String tabId, String url) async {
       final data = codec.encodeMethodCall(
-        MethodCall(method, {'url': url}),
+        MethodCall(method, {'tabId': tabId, 'url': url}),
       );
       await TestDefaultBinaryMessengerBinding
           .instance.defaultBinaryMessenger
@@ -118,10 +164,10 @@ void main() {
     }
 
     await sendFromNative(
-        'onPageStarted', 'https://zen-browser.app');
+        'onPageStarted', 'tab-1', 'https://zen-browser.app');
     await sendFromNative(
-        'onPageFinished', 'https://zen-browser.app');
-    expect(started, ['https://zen-browser.app']);
-    expect(finished, ['https://zen-browser.app']);
+        'onPageFinished', 'tab-1', 'https://zen-browser.app');
+    expect(started, ['tab-1:https://zen-browser.app']);
+    expect(finished, ['tab-1:https://zen-browser.app']);
   });
 }

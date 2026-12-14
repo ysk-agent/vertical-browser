@@ -56,6 +56,23 @@ void main() {
     expect(find.text('Flutter documentation'), findsWidgets);
   });
 
+  testWidgets('+ button adds a blank tab and activates it',
+      (WidgetTester tester) async {
+    await pumpBrowser(tester);
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
+    await tester.pumpAndSettle();
+
+    // The + button sits next to the settings button in the tab
+    // list header.
+    await tester.tap(find.byTooltip('新しいタブ'));
+    await tester.pumpAndSettle();
+
+    // Sidebar closed, new blank tab active: its title is the
+    // placeholder content.
+    expect(find.text('ピン留め'), findsNothing);
+    expect(find.text('新しいタブ'), findsWidgets);
+  });
+
   testWidgets('settings button opens the settings screen',
       (WidgetTester tester) async {
     await pumpBrowser(tester);

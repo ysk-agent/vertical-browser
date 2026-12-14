@@ -241,7 +241,7 @@ void main() {
       expect(gotMode, SearchMode.web);
     });
 
-    testWidgets('smart search opens as a subpage of the active tab',
+    testWidgets('smart search opens in a new tab',
         (WidgetTester tester) async {
       await tester.pumpWidget(
         const MaterialApp(
@@ -263,9 +263,14 @@ void main() {
       await tester.tap(find.text('検索する'));
       await tester.pumpAndSettle();
 
-      // The search is a new subpage: the bottom pill now shows the
-      // search title, and the placeholder content is the search page.
+      // The search is a new tab, not a subpage: the bottom pill
+      // shows the search title as the active tab, and the tab list
+      // has it as its own row.
       expect(find.text('検索: Zen Browser'), findsWidgets);
+      await tester.tap(find.byIcon(Icons.chevron_right).first);
+      await tester.pumpAndSettle();
+      expect(find.text('検索: Zen Browser'), findsWidgets);
+      expect(find.text('タブ（5）'), findsOneWidget);
     });
   });
 }

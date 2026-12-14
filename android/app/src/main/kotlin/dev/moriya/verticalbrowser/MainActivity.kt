@@ -30,13 +30,28 @@ import io.flutter.plugin.common.MethodChannel
  * work (UI thread layer tree, raster thread, vsync submission) runs
  * for every platform-view frame and competes with the WebView
  * renderer for the Helio G81's CPU/GPU. The fix is to take the
- * WebView out of Flutter's compositor: MainActivity owns a single
- * `android.webkit.WebView`, added to the decor view behind the
- * FlutterView, with the FlutterView transparent so the WebView shows
- * through. The WebView's frames then go straight to SurfaceFlinger
- * (the Kotlin probe's 74fps path) while Flutter draws only its small
- * overlay UI — and when that UI is static the engine idles instead
- * of re-compositing a platform view every frame.
+ * WebView out of Flutter's compositor: MainActivity owns the
+ * browser WebViews, added to the decor view behind the
+ * FlutterView, with the FlutterView transparent so the WebView
+ * shows through. Each WebView's frames then go straight to
+ * SurfaceFlinger (the Kotlin probe's 74fps path) while Flutter
+ * draws only its small overlay UI — and when that UI is static the
+ * engine idles instead of re-compositing a platform view every
+ * frame.
+ *
+ * The WebViews live in a small pool (v0.1.15): at most 3 tabs keep
+ * a live WebView, LRU-evicted, so switching to a recently-used tab
+ * is just show/hide with no reload. Inactive pooled WebViews are
+ * frozen with `onPause()` (JS timers and rendering stop) and
+ * thawed with `onResume()` on show; the page stays in memory, so
+ * the switch is instant. Freeze does not free RAM — the memory
+ * stays allocated — which is why the pool stays at 3 (measured
+ * ~32MB for the first WebView, ~6.6MB per additional one in the
+ * Meituan 2017 study; the shape holds on modern Chromium).
+ * Eviction destroys the WebView; the tab's URL/title/subpages stay
+ * in Dart state and reload from the HTTP cache on return. There is
+ * no API to serialize a live WebView to disk (and zram is
+ * OS-level, not per-tab), so eviction is destroy + cache reload.
  *
  * Two things make this work, and both are load-bearing:
  * - Transparency: [getBackgroundMode] returns transparent (which
@@ -57,13 +72,36 @@ class MainActivity : FlutterActivity() {
         private const val TAG = "VB_NATIVE_WEBVIEW"
         private const val CHANNEL_NATIVE_WEBVIEW =
             "dev.moriya.verticalbrowser/native_webview"
+
+        /// Live WebViews kept in the pool (LRU). 3 is ~45MB by the
+        /// Meituan shape (~32MB first, ~6.6MB per additional one)
+        /// and fits the 4GB moto g05; do not grow it without
+        /// Yosuke's say-so.
+        private const val MAX_POOL_SIZE = 3
     }
 
-    /// The single natively-hosted WebView, created once at startup
-    /// (warm) and reused across tabs and subpages. Dart drives it
-    /// through [CHANNEL_NATIVE_WEBVIEW]; only the active tab's URL is
-    /// ever loaded into it.
-    private var nativeWebView: WebView? = null
+    /// The pooled natively-hosted WebViews, keyed by tab id.
+    /// Access-ordered (LRU): every read moves the entry to the
+    /// most-recent end, so the eldest entry is always the
+    /// least-recently-used tab. At most [MAX_POOL_SIZE] tabs keep a
+    /// live WebView; opening another evicts the LRU one (destroyed,
+    /// its tab reloads from cache on return). Each tab's WebView is
+    /// created lazily on its first load and attached behind the
+    /// FlutterView at index 0; only the active one is VISIBLE, the
+    /// pooled inactive ones are INVISIBLE (and paused) so they
+    /// neither render nor steal touches.
+    private val webViewPool =
+        LinkedHashMap<String, WebView>(MAX_POOL_SIZE, 0.75f, true)
+
+    /// Id of the tab whose WebView is currently shown, or null
+    /// before the first load.
+    private var activeTabId: String? = null
+
+    /// True while Dart asked the WebViews to hide (an opaque route
+    /// such as the settings screen is on top). `showWebView` keeps
+    /// the active WebView GONE while set; `setVisible(true)`
+    /// clears it.
+    private var webViewsHidden = false
 
     private var nativeWebViewChannel: MethodChannel? = null
 
@@ -98,27 +136,27 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Attach after the current traversal, when the FlutterView
-        // is already in the content view. Idempotent.
-        window.decorView.post { attachNativeWebView() }
+        // WebViews are created lazily on the first loadUrl and
+        // attached then; nothing to attach at startup.
     }
 
     override fun onPause() {
         super.onPause()
-        // Pause the WebView's rendering and JS timers while the app
-        // is backgrounded so it does not keep working (or playing
-        // media) behind other apps.
-        nativeWebView?.onPause()
+        // Pause the active WebView's rendering and JS timers while
+        // the app is backgrounded so it does not keep working (or
+        // playing media) behind other apps. Pooled inactive
+        // WebViews are already paused.
+        activeWebView()?.onPause()
     }
 
     override fun onResume() {
         super.onResume()
-        nativeWebView?.onResume()
-        attachNativeWebView()
+        activeWebView()?.onResume()
+        attachWebView(activeWebView())
     }
 
     override fun onDestroy() {
-        destroyNativeWebView()
+        destroyAllWebViews()
         super.onDestroy()
     }
 
@@ -130,7 +168,7 @@ class MainActivity : FlutterActivity() {
      * kept for the whole gesture.
      */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        val webView = nativeWebView
+        val webView = activeWebView()
         if (webView == null || webView.visibility != View.VISIBLE) {
             return super.dispatchTouchEvent(ev)
         }
@@ -239,7 +277,6 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
-        createNativeWebView()
         val channel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             CHANNEL_NATIVE_WEBVIEW,
@@ -248,16 +285,51 @@ class MainActivity : FlutterActivity() {
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "loadUrl" -> {
+                    val tabId = call.argument<String>("tabId")
                     val url = call.argument<String>("url")
-                    if (url == null) {
-                        result.error("NO_URL", "url is required", null)
+                    if (tabId == null || url == null) {
+                        result.error(
+                            "NO_ARGS", "tabId and url are required", null)
                     } else {
-                        nativeWebView?.loadUrl(url)
+                        val webView = getOrCreateWebView(tabId)
+                        showWebView(tabId)
+                        if (webView.url != url) webView.loadUrl(url)
                         result.success(true)
                     }
                 }
+                "showTab" -> {
+                    // True only when this tab's WebView is pooled
+                    // and already on the requested URL: Dart then
+                    // just shows it, with no reload. Anything else
+                    // (no WebView, different URL — a subpage switch
+                    // or a link tap moved the page on) returns false
+                    // and Dart falls through to loadUrl.
+                    val tabId = call.argument<String>("tabId")
+                    val url = call.argument<String>("url")
+                    if (tabId == null || url == null) {
+                        result.error(
+                            "NO_ARGS", "tabId and url are required", null)
+                    } else {
+                        val webView = webViewPool[tabId]
+                        if (webView != null && webView.url == url) {
+                            showWebView(tabId)
+                            result.success(true)
+                        } else {
+                            result.success(false)
+                        }
+                    }
+                }
+                "destroyTab" -> {
+                    val tabId = call.argument<String>("tabId")
+                    if (tabId == null) {
+                        result.error("NO_ARGS", "tabId is required", null)
+                    } else {
+                        destroyWebView(tabId)
+                        result.success(null)
+                    }
+                }
                 "goBack" -> {
-                    val webView = nativeWebView
+                    val webView = activeWebView()
                     if (webView != null && webView.canGoBack()) {
                         webView.goBack()
                         result.success(true)
@@ -266,10 +338,10 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "canGoBack" -> {
-                    result.success(nativeWebView?.canGoBack() ?: false)
+                    result.success(activeWebView()?.canGoBack() ?: false)
                 }
                 "goForward" -> {
-                    val webView = nativeWebView
+                    val webView = activeWebView()
                     if (webView != null && webView.canGoForward()) {
                         webView.goForward()
                         result.success(true)
@@ -278,12 +350,12 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "reload" -> {
-                    nativeWebView?.reload()
+                    activeWebView()?.reload()
                     result.success(null)
                 }
                 "evaluateJavascript" -> {
                     val script = call.argument<String>("script")
-                    val webView = nativeWebView
+                    val webView = activeWebView()
                     if (script == null) {
                         result.error("NO_SCRIPT", "script is required", null)
                     } else if (webView == null) {
@@ -300,8 +372,12 @@ class MainActivity : FlutterActivity() {
                 }
                 "setVisible" -> {
                     val visible = call.argument<Boolean>("visible") ?: true
-                    nativeWebView?.visibility =
-                        if (visible) View.VISIBLE else View.GONE
+                    webViewsHidden = !visible
+                    val webView = activeWebView()
+                    if (webView != null) {
+                        webView.visibility =
+                            if (visible) View.VISIBLE else View.GONE
+                    }
                     result.success(null)
                 }
                 "setTouchRegions" -> {
@@ -323,7 +399,7 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "destroy" -> {
-                    destroyNativeWebView()
+                    destroyAllWebViews()
                     result.success(null)
                 }
                 else -> result.notImplemented()
@@ -331,15 +407,20 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /// Creates the single natively-hosted WebView (once; reused if
-    /// the engine is recreated). JavaScript and DOM storage match
-    /// the previous webview_flutter setup; link taps navigate in
-    /// place (shouldOverrideUrlLoading returns false), exactly as
-    /// before. The renderer priority is applied directly at
-    /// creation — no view-hierarchy walk is needed any more.
+    /// The active tab's WebView, or null before the first load.
+    private fun activeWebView(): WebView? =
+        activeTabId?.let { webViewPool[it] }
+
+    /// Creates one pooled WebView for [tabId]. JavaScript and DOM
+    /// storage match the previous webview_flutter setup; link taps
+    /// navigate in place (shouldOverrideUrlLoading returns false),
+    /// exactly as before. The renderer priority is applied directly
+    /// at creation — no view-hierarchy walk is needed. Events carry
+    /// the tab id so Dart can attribute them to the right tab (a
+    /// pooled WebView may finish a load after its tab was switched
+    /// away from).
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createNativeWebView() {
-        if (nativeWebView != null) return
+    private fun createWebView(tabId: String): WebView {
         val webView = WebView(this)
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
@@ -363,14 +444,14 @@ class MainActivity : FlutterActivity() {
             ) {
                 nativeWebViewChannel?.invokeMethod(
                     "onPageStarted",
-                    mapOf("url" to url),
+                    mapOf("tabId" to tabId, "url" to url),
                 )
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 nativeWebViewChannel?.invokeMethod(
                     "onPageFinished",
-                    mapOf("url" to url),
+                    mapOf("tabId" to tabId, "url" to url),
                 )
             }
 
@@ -381,7 +462,7 @@ class MainActivity : FlutterActivity() {
             ) {
                 nativeWebViewChannel?.invokeMethod(
                     "onUrlChanged",
-                    mapOf("url" to url),
+                    mapOf("tabId" to tabId, "url" to url),
                 )
             }
 
@@ -396,7 +477,7 @@ class MainActivity : FlutterActivity() {
                 // alive and reloads the page instead. The WebView is
                 // blank until the reload finishes.
                 Log.i(TAG, "WebView render process gone " +
-                    "(didCrash=${detail.didCrash()}), reloading")
+                    "(tab=$tabId didCrash=${detail.didCrash()}), reloading")
                 view.reload()
                 return true
             }
@@ -405,20 +486,60 @@ class MainActivity : FlutterActivity() {
             override fun onReceivedTitle(view: WebView, title: String?) {
                 nativeWebViewChannel?.invokeMethod(
                     "onTitleChanged",
-                    mapOf("title" to (title ?: "")),
+                    mapOf("tabId" to tabId, "title" to (title ?: "")),
                 )
             }
         }
-        nativeWebView = webView
-        Log.i(TAG, "native WebView created")
+        Log.i(TAG, "native WebView created for tab=$tabId")
+        return webView
     }
 
-    /// Adds the native WebView to the content view at index 0, so it
-    /// sits behind the FlutterView. Idempotent: a second call (e.g.
-    /// from onResume) is a no-op once it has a parent.
-    private fun attachNativeWebView() {
-        val webView = nativeWebView ?: return
-        if (webView.parent != null) return
+    /// Returns the tab's WebView, creating it on first use. When
+    /// the pool is full and this tab has none, the
+    /// least-recently-used WebView is evicted first (destroyed; its
+    /// tab reloads from cache on return). Reading the map moves the
+    /// entry to the most-recent end, so a lookup is also a use.
+    private fun getOrCreateWebView(tabId: String): WebView {
+        webViewPool[tabId]?.let { return it }
+        if (webViewPool.size >= MAX_POOL_SIZE) {
+            val lruId = webViewPool.keys.firstOrNull()
+            if (lruId != null) {
+                Log.i(TAG, "pool full, evicting LRU tab=$lruId")
+                destroyWebView(lruId)
+            }
+        }
+        val webView = createWebView(tabId)
+        webViewPool[tabId] = webView
+        attachWebView(webView)
+        return webView
+    }
+
+    /// Shows one tab's WebView and freezes the rest: the active one
+    /// is VISIBLE and resumed, every other pooled WebView is
+    /// INVISIBLE and paused (JS timers and rendering stop, the page
+    /// stays in memory, so the switch back is instant). While the
+    /// WebViews are hidden (an opaque route on top), the active one
+    /// stays GONE instead of VISIBLE.
+    private fun showWebView(tabId: String) {
+        for ((id, webView) in webViewPool) {
+            if (id == tabId) {
+                webView.visibility =
+                    if (webViewsHidden) View.GONE else View.VISIBLE
+                webView.onResume()
+            } else {
+                webView.visibility = View.INVISIBLE
+                webView.onPause()
+            }
+        }
+        activeTabId = tabId
+        Log.i(TAG, "showing tab=$tabId pool=${webViewPool.keys}")
+    }
+
+    /// Adds a WebView to the content view at index 0, so it sits
+    /// behind the FlutterView. Idempotent: a second call is a no-op
+    /// once it has a parent.
+    private fun attachWebView(webView: WebView?) {
+        if (webView == null || webView.parent != null) return
         val content = findViewById<ViewGroup>(android.R.id.content) ?: return
         content.addView(
             webView,
@@ -431,11 +552,20 @@ class MainActivity : FlutterActivity() {
         Log.i(TAG, "native WebView attached behind FlutterView")
     }
 
-    private fun destroyNativeWebView() {
-        val webView = nativeWebView ?: return
-        nativeWebView = null
+    /// Destroys one tab's WebView and drops it from the pool. A
+    /// no-op when the tab has none. If it was the active tab, the
+    /// active id is cleared; Dart shows another tab right after.
+    private fun destroyWebView(tabId: String) {
+        val webView = webViewPool.remove(tabId) ?: return
+        if (activeTabId == tabId) activeTabId = null
         (webView.parent as? ViewGroup)?.removeView(webView)
         webView.destroy()
-        Log.i(TAG, "native WebView destroyed")
+        Log.i(TAG, "native WebView destroyed for tab=$tabId")
+    }
+
+    private fun destroyAllWebViews() {
+        val ids = webViewPool.keys.toList()
+        for (id in ids) destroyWebView(id)
+        activeTabId = null
     }
 }
