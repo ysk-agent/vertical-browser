@@ -678,29 +678,30 @@ class SidebarOverlayState extends State<SidebarOverlay>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // Widget area: minimal when empty. The old
-                      // bordered box plus the "下の ⊞ から選ぶ" hint
-                      // made an empty frame ~14% of the screen tall,
-                      // and the Spacer below it left a ~29% blank band
-                      // between the widget area and the tab list — a
-                      // hole in the middle of the sidebar. Now the
-                      // area is just its content: the 52px add button
-                      // when empty, the 52px agent row when a widget
-                      // is added. It grows only as widgets stack,
-                      // still capped at the settings screen's fraction
-                      // of the screen height. The hint text was
-                      // redundant: the grid button at the bottom
-                      // already opens the widget picker. The area can
-                      // still be hidden entirely from the settings
-                      // screen. The tab list below it is an Expanded
-                      // that fills the space down to the project bar,
-                      // so the widget area, tab header, and tab rows
-                      // form one contiguous block at the top, like the
-                      // mock, and a fresh tab is never hidden below
-                      // the fold while blank space sits underneath.
+                      // Widget area: an Expanded (flex 3 against
+                      // the tab list's flex 7), so it occupies about
+                      // 30% of the sidebar's flexible height even
+                      // when empty — the tab list then starts at
+                      // about 30% from the top, in thumb reach, and
+                      // the top 30% stays the widget zone (out of
+                      // one-handed thumb reach, per the original
+                      // design). When empty it is just its content:
+                      // the 52px add button, or the 52px agent row
+                      // when a widget is added — the rest of its
+                      // allotted height is blank space inside the
+                      // area, which is the point: the blank is an
+                      // Expanded, not a fixed gap and not a Spacer
+                      // left over from the old layout. It grows only
+                      // as widgets stack, still capped at the
+                      // settings screen's fraction of the screen
+                      // height (the SingleChildScrollView scrolls
+                      // past it). The hint text was redundant: the
+                      // grid button at the bottom already opens the
+                      // widget picker. The area can still be hidden
+                      // entirely from the settings screen.
                       if (widget.settings.widgetAreaVisible)
-                        Flexible(
-                          fit: FlexFit.loose,
+                        Expanded(
+                          flex: 3,
                           child: ConstrainedBox(
                             constraints: BoxConstraints(
                               maxHeight:
@@ -798,9 +799,12 @@ class SidebarOverlayState extends State<SidebarOverlay>
                             ),
                           ),
                         ),
-                      // Tab list: an Expanded that fills the space
-                      // between the header and the project bar. Rows
-                      // never stretch — with few tabs the empty space
+                      // Tab list: an Expanded (flex 7 against the
+                      // widget area's flex 3) that fills the space
+                      // between the header and the project bar, so
+                      // it starts at about 30% from the top and ends
+                      // right above the project bar. Rows never
+                      // stretch — with few tabs the empty space
                       // stays inside the scrollable list region,
                       // where it reads as list padding — and the list
                       // scrolls only when there are more tabs than
@@ -810,6 +814,7 @@ class SidebarOverlayState extends State<SidebarOverlay>
                       // fresh tab below the fold while blank space
                       // sat underneath; that cap is gone in v0.1.17.
                       Expanded(
+                        flex: 7,
                         child: _slotIndex == 0
                             ? ListView(
                                 key: const ValueKey('tabList'),

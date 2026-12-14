@@ -807,31 +807,40 @@ void main() {
     expect(find.byType(Spacer), findsWidgets);
   });
 
-  testWidgets('no blank band between the widget area and the tab list',
+  testWidgets('tab list starts at about 30% from the top',
       (WidgetTester tester) async {
+    // Tall surface like the real device (720x1604). The widget
+    // area is an Expanded (flex 3 against the tab list's flex 7),
+    // so the tab list starts at about 30% from the top and the
+    // top 30% is the widget zone (blank when empty). The old
+    // 'no blank band' test asserted the opposite — the widget
+    // area, header, and tab rows forming one contiguous block —
+    // which was the v0.1.17 layout; v0.1.18 puts the blank space
+    // above the tab list on purpose.
+    tester.view.physicalSize = const Size(720, 1604);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
     await pumpBrowser(tester);
     await tester.tap(find.byIcon(Icons.chevron_right).first);
     await tester.pumpAndSettle();
 
-    // Default test surface is 800x600 with 4 tabs: the widget area,
-    // tab header, and tab rows must form one contiguous block.
-    // Before the fix the Spacer between them left a ~29% (~174px)
-    // blank band here.
-    //
-    // Measure the header row's top edge, not the settings icon's:
-    // the 20px icon is centred in its 48px IconButton, so the
-    // icon's top sits 14px below the row's top — measuring the icon
-    // reported a phantom 14px gap that was never there.
-    final areaBottom = tester
-        .getBottomLeft(find.byKey(const ValueKey('widgetArea')))
-        .dy;
-    final headerTop = tester
-        .getTopLeft(find.ancestor(
-          of: find.byIcon(Icons.settings),
-          matching: find.byType(IconButton),
+    // Dismiss the one-time delete hint so the steady-state
+    // geometry is measured (the hint sits between the header and
+    // the list and would push the list down by ~50px).
+    await tester.tap(find.text('わかった'));
+    await tester.pumpAndSettle();
+
+    final screenHeight =
+        tester.view.physicalSize.height / tester.view.devicePixelRatio;
+    final listTop = tester
+        .getTopLeft(find.descendant(
+          of: find.byType(SidebarOverlay),
+          matching: find.byType(ListView),
         ))
         .dy;
-    expect(headerTop - areaBottom, lessThan(10));
+    final fraction = listTop / screenHeight;
+    expect(fraction, greaterThan(0.25));
+    expect(fraction, lessThan(0.35));
   });
 
   testWidgets('tab list fills the space to the project bar',
