@@ -13,6 +13,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.RenderProcessGoneDetail
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.FlutterActivityLaunchConfigs
 import io.flutter.embedding.engine.FlutterEngine
@@ -382,6 +383,22 @@ class MainActivity : FlutterActivity() {
                     "onUrlChanged",
                     mapOf("url" to url),
                 )
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView,
+                detail: RenderProcessGoneDetail,
+            ): Boolean {
+                // The renderer was killed (on this 4GB device usually
+                // OOM under memory pressure). Returning false lets
+                // Chromium kill the whole app ("wasn't handled by all
+                // associated webviews"); returning true keeps the app
+                // alive and reloads the page instead. The WebView is
+                // blank until the reload finishes.
+                Log.i(TAG, "WebView render process gone " +
+                    "(didCrash=${detail.didCrash()}), reloading")
+                view.reload()
+                return true
             }
         }
         webView.webChromeClient = object : WebChromeClient() {
