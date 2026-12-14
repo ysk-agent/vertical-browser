@@ -9,12 +9,14 @@ import 'package:flutter/services.dart';
 ///
 /// The agent's data policy is MD + JSONL, plain text, so one search tool
 /// can cover the whole workspace. The rg binary is built by CI
-/// (cargo-ndk, pinned [RgArgs.rgVersion]) and shipped in the APK under
-/// `assets/rg/<abi>/rg`; on-device it is installed to the app's private
-/// directory and run by the Kotlin side
+/// (cargo-ndk, pinned [RgArgs.rgVersion]) and shipped in the APK as a
+/// native library (`jniLibs/<abi>/librg.so`, extracted by the installer
+/// to the native library dir); on-device it is run by the Kotlin side
 /// (`android/app/src/main/kotlin/dev/moriya/verticalbrowser/RipgrepRunner.kt`)
 /// through `ProcessBuilder` with an argument list — never through a
-/// shell.
+/// shell. It must be a native library, not an asset copied to the
+/// private files dir: SELinux denies `execute_no_trans` on
+/// `app_data_file`, so a binary there can never run.
 ///
 /// This file owns the parts that are the same on both sides:
 /// - [RgArgs.build]: the exact argument list, with the workspace-root

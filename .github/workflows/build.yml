@@ -64,11 +64,18 @@ jobs:
       - run: flutter pub get
       - name: Build ripgrep for Android (agent search)
         # ripgrep has no official Android release: cross-compile the
-        # pinned source with cargo-ndk and ship the binaries in the APK
-        # under android/app/src/main/assets/rg/<abi>/rg. Neither
-        # binary can execute on the Linux runner (they link against
-        # Android's bionic libc), so both are verified with `file`
-        # and size here; execution is verified on-device after install.
+        # pinned source with cargo-ndk and ship the binary in the APK
+        # as a native library under
+        # android/app/src/main/jniLibs/<abi>/librg.so. It must be a
+        # native library, not an asset: SELinux denies
+        # `execute_no_trans` on `app_data_file`, so a binary copied
+        # to the private files dir can never run even with +x
+        # (error=13, Permission denied). The installer extracts
+        # jniLibs to the native library dir with exec permission,
+        # which is the executable location. Neither binary can
+        # execute on the Linux runner (they link against Android's
+        # bionic libc), so both are verified with `file` and size
+        # here; execution is verified on-device after install.
         env:
           RG_VERSION: "14.1.1"
           NDK_VERSION: "27.2.12479018"
@@ -87,7 +94,7 @@ jobs:
           cargo ndk -t arm64-v8a -t x86_64 build --release --bin rg
           cd "$GITHUB_WORKSPACE"
           find /tmp/ripgrep-src/target -name rg -type f | sort
-          mkdir -p android/app/src/main/assets/rg/arm64-v8a android/app/src/main/assets/rg/x86_64
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/jniLibs/x86_64
           for abi in arm64-v8a x86_64; do
             if [ "$abi" = "arm64-v8a" ]; then
               bin="/tmp/ripgrep-src/target/aarch64-linux-android/release/rg"
@@ -95,15 +102,15 @@ jobs:
               bin="/tmp/ripgrep-src/target/x86_64-linux-android/release/rg"
             fi
             if [ ! -x "$bin" ]; then echo "ripgrep binary missing for $abi"; find /tmp/ripgrep-src/target -type f | head -20; exit 1; fi
-            cp "$bin" "android/app/src/main/assets/rg/$abi/rg"
-            chmod 755 "android/app/src/main/assets/rg/$abi/rg"
+            cp "$bin" "android/app/src/main/jniLibs/$abi/librg.so"
+            chmod 755 "android/app/src/main/jniLibs/$abi/librg.so"
             # Strip debug info: ripgrep's release profile keeps it and
             # each binary is ~32 MB; stripped it is ~6 MB, which matters
             # for the APK size on a low-spec phone.
-            "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" "android/app/src/main/assets/rg/$abi/rg"
-            file "android/app/src/main/assets/rg/$abi/rg"
+            "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" "android/app/src/main/jniLibs/$abi/librg.so"
+            file "android/app/src/main/jniLibs/$abi/librg.so"
           done
-          ls -l android/app/src/main/assets/rg/arm64-v8a/rg android/app/src/main/assets/rg/x86_64/rg
+          ls -l android/app/src/main/jniLibs/arm64-v8a/librg.so android/app/src/main/jniLibs/x86_64/librg.so
       - run: flutter build apk --release
       - name: Rename, hash, and print signer
         run: |

@@ -136,8 +136,11 @@ void main() {
         List.generate(10, (i) => 'capword line $i\n').join(),
       );
 
-      // "Install" fixture: copy the system rg binary the way the
-      // Kotlin installer copies the bundled asset, then chmod +x.
+      // "Install" fixture: stage a runnable rg binary. On-device
+      // the Kotlin side runs the native-library binary
+      // (`nativeLibraryDir/librg.so`); here the VM path just needs
+      // a real rg to execute, so the system binary is copied and
+      // chmod +x'd the same way any staged binary would be.
       final systemRg = File('/usr/bin/rg');
       if (!systemRg.existsSync()) {
         // The VM is expected to have rg; skip instead of failing

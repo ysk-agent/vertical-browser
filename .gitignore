@@ -48,9 +48,9 @@ app.*.map.json
 .widget_preview/
 
 # Built ripgrep binaries (built by CI into the APK; never committed).
-# Only android/app/src/main/assets/rg/README.md is tracked.
-/android/app/src/main/assets/rg/arm64-v8a/rg
-/android/app/src/main/assets/rg/x86_64/rg
+# Only android/app/src/main/jniLibs/README.md is tracked.
+/android/app/src/main/jniLibs/arm64-v8a/librg.so
+/android/app/src/main/jniLibs/x86_64/librg.so
 
 # Local emulator verification screenshots (not source)
 verification-*/

@@ -13,8 +13,17 @@ import java.util.concurrent.TimeoutException
  * The agent's data policy is MD + JSONL, plain text, so the agent can
  * search the whole workspace with one tool instead of parsing binary
  * formats. The rg binary is built by CI (cargo-ndk, pinned
- * [RG_VERSION]) and shipped in the APK under `assets/rg/<abi>/rg`;
- * see `android/app/src/main/assets/rg/README.md`.
+ * [RG_VERSION]) and shipped in the APK as a native library
+ * (`jniLibs/<abi>/librg.so`, extracted by the installer to the
+ * native library dir); see `android/app/src/main/jniLibs/README.md`.
+ *
+ * It must ship as a native library, not as an asset copied to the
+ * private files dir: SELinux denies `execute_no_trans` on
+ * `app_data_file`, so a binary in `<filesDir>/rg/rg` can never run
+ * even with the executable bit set (error=13, Permission denied —
+ * the mode was 0711 and the mount was not noexec). The native
+ * library dir is the executable location: its files come from the
+ * signed APK, so the app may execute them.
  *
  * Call shape (mirrors the Dart [RgArgs] builder in lib/ripgrep.dart):
  * `rg --json --no-ignore -j 2 -g *.md -g *.jsonl -- <query> <root>`.
@@ -31,9 +40,6 @@ object RipgrepRunner {
     /** ripgrep release the CI build pins (tag `14.1.1`). */
     const val RG_VERSION = "14.1.1"
 
-    /** Asset directory holding one `rg` binary per ABI. */
-    const val ASSET_DIR = "rg"
-
     /** Default cap on matches returned to the agent per search. */
     const val DEFAULT_MAX_RESULTS = 200
 
@@ -46,39 +52,29 @@ object RipgrepRunner {
     /** The agent's data root on-device: `<filesDir>/workspace`. */
     fun workspaceRoot(context: Context): File = File(context.filesDir, "workspace")
 
-    /** Where the installed rg binary lives: `<filesDir>/rg/rg`. */
-    fun installedBinary(context: Context): File = File(context.filesDir, "rg/rg")
-
-    /** The ABI of the bundled binary for this device, or null. */
-    fun supportedAbi(): String? {
-        val abis = android.os.Build.SUPPORTED_ABIS
-        return when {
-            abis.contains("arm64-v8a") -> "arm64-v8a"
-            abis.contains("x86_64") -> "x86_64"
-            else -> null
-        }
-    }
+    /**
+     * Where the rg binary lives: the native library dir,
+     * `librg.so`, extracted there by the installer with exec
+     * permission. The installer picks the ABI matching the device,
+     * so no ABI lookup is needed here.
+     */
+    fun installedBinary(context: Context): File =
+        File(context.applicationInfo.nativeLibraryDir, "librg.so")
 
     /**
-     * Copies the bundled rg asset to [installedBinary] and makes it
-     * executable. Idempotent: a present, executable binary is reused.
      * Returns the first line of `rg --version`.
      *
-     * The destination is the app's private directory. External storage
-     * is mounted `noexec` on Android, so it can never be used here.
+     * There is nothing to copy: the binary is already installed by
+     * the APK installer (see [installedBinary]). This only verifies
+     * it is present and executable, then runs it. Idempotent.
      */
     fun install(context: Context): String {
-        val abi = supportedAbi()
-            ?: throw IllegalStateException(
-                "no bundled ripgrep binary for ABIs ${android.os.Build.SUPPORTED_ABIS.joinToString()}"
-            )
         val dest = installedBinary(context)
         if (!dest.exists() || !dest.canExecute()) {
-            dest.parentFile?.mkdirs()
-            context.assets.open("$ASSET_DIR/$abi/rg").use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
-            }
-            dest.setExecutable(true, false)
+            throw IOException(
+                "ripgrep binary not installed: ${dest.absolutePath} " +
+                    "(expected the jniLibs librg.so for this ABI)"
+            )
         }
         val proc = ProcessBuilder(listOf(dest.absolutePath, "--version"))
             .redirectErrorStream(true)
